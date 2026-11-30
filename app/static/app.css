@@ -368,7 +368,15 @@ form.tight-stack { gap: .3rem; }
 form.inline { display: inline-flex; gap: .3rem; align-items: center; }
 label { display: block; font-size: .85rem; color: var(--ink); }
 .checkline { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
-.checkline select { flex: 0 0 auto; min-width: 5.5rem; }
+/* ⚠️ select 必须显式 width:auto。全局 input/select 是 width:100%，若在 flex 里再配
+   flex:0 0 auto，它的基准宽就取「label 内容盒全宽」且不许收缩 → 撑出 label 右边
+   32~59px，压到下一个 label 的文字上。备份页「存储类型」的 select 压住「远端目录前缀」
+   就是这条（实测溢出 59px，正好盖住 54px 的文字）。改成 auto 后宽度由最长 option
+   决定、min-width 兜底，SPILL 全部归零。 */
+.checkline select { flex: 0 0 auto; width: auto; min-width: 5.5rem; }
+/* 「中文 label + 控件」整组不允许收缩：一行放不下时靠 .checkline 的 flex-wrap 整组换行，
+   而不是把 label 压窄后让 nowrap 的中文溢出。 */
+.checkline > .inline-label { flex: 0 0 auto; }
 /* 同一逻辑行的若干控件（如「周几 + 时间」）保持同行不拆开 */
 .inline-group { display: inline-flex; align-items: center; gap: .4rem; flex: 0 0 auto; }
 .task-photos { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
