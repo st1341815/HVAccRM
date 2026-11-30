@@ -405,9 +405,19 @@ def _safe_backup_file(db: Session, name: str) -> Path | None:
 @router.get("/backups")
 def backups_page(
     request: Request,
+    remote: str = "",
     db: Session = Depends(get_db),
     user: User = Depends(require("admin:setting")),
 ):
+    rcfg = settings_svc.get_remote_config(db)
+    remote_files: list[dict] | None = None
+    remote_error: str | None = None
+    # 远端列表要发网络请求，不能让打开备份页就等它——只有显式 ?remote=1 才去列。
+    if remote and rcfg["enabled"] and rcfg["type"] != "none":
+        try:
+            remote_files = backup_svc.remote_list(db)
+        except Exception as exc:  # noqa: BLE001 - 远端任何异常都只做提示
+            remote_error = str(exc)
     return render(
         request,
         "admin/backups.html",
@@ -417,6 +427,11 @@ def backups_page(
         pending=backup_svc.has_pending_restore(),
         last_backup_fp_at=backup_svc.last_fingerprint(db)[1],
         default_dir=str(get_settings().backup_dir),
+        remote=rcfg,
+        remote_kind_label=backup_svc.remote_kind_label(rcfg),
+        remote_files=remote_files,
+        remote_error=remote_error,
+        remote_secret_mask=sms_svc.mask_secret,
         dows=[("0", "周一"), ("1", "周二"), ("2", "周三"), ("3", "周四"), ("4", "周五"), ("5", "周六"), ("6", "周日")],
     )
 
@@ -586,6 +601,175 @@ def save_backup_settings(
     commit_retry(db)
     reload_backup_jobs()
     return redirect("/admin/backups", "备份设置已保存，定时任务已按新设置重排")
+
+
+# ------------------------------------------------------------- 远端副本（S3 / WebDAV）
+# 表单字段 → app_settings 键。密钥（secret / password）单独处理：留空 = 沿用已保存值，
+# 这样页面上显示 `****abcd` 的脱敏值不会被「保存一次就清空」。
+_REMOTE_TEXT_FIELDS = {
+    "type": "backup.remote.type",
+    "prefix": "backup.remote.prefix",
+    "keep": "backup.remote.keep",
+    "s3_endpoint": "backup.remote.s3.endpoint",
+    "s3_region": "backup.remote.s3.region",
+    "s3_bucket": "backup.remote.s3.bucket",
+    "s3_access_key": "backup.remote.s3.access_key",
+    "webdav_url": "backup.remote.webdav.url",
+    "webdav_username": "backup.remote.webdav.username",
+}
+_REMOTE_SECRET_FIELDS = {
+    "s3_secret_key": "backup.remote.s3.secret_key",
+    "webdav_password": "backup.remote.webdav.password",
+}
+
+
+def _remote_payload(form: dict) -> dict:
+    out: dict[str, str] = {}
+    for field, key in _REMOTE_TEXT_FIELDS.items():
+        out[key] = str(form.get(field) or "").strip()
+    out["backup.remote.enabled"] = "1" if form.get("enabled") else "0"
+    out["backup.remote.s3.path_style"] = "1" if form.get("s3_path_style") else "0"
+    for field, key in _REMOTE_SECRET_FIELDS.items():
+        value = str(form.get(field) or "").strip()
+        if value:
+            out[key] = value
+    return out
+
+
+def _remote_override(form: dict) -> dict:
+    """把表单值转成 get_remote_config 的 override（只含用户本次填的，密钥留空不覆盖）。"""
+    ov = _remote_payload(form)
+    ov.pop("backup.remote.enabled", None)
+    ov.pop("backup.remote.keep", None)
+    return ov
+
+
+@router.post("/backups/remote/settings")
+async def save_remote_settings(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+    _csrf: None = Depends(csrf_protect),
+):
+    form = dict(await request.form())
+    payload = _remote_payload(form)
+    if payload["backup.remote.type"] not in ("none", "s3", "webdav"):
+        return redirect("/admin/backups", "远端存储类型不合法", "err")
+    try:
+        keep = int(payload["backup.remote.keep"] or 10)
+    except ValueError:
+        keep = 10
+    payload["backup.remote.keep"] = str(max(0, min(999, keep)))
+    settings_svc.save_remote_config(db, payload)
+    log_action(
+        db, user, "update", "backup_remote_settings", None,
+        new={"type": payload["backup.remote.type"], "enabled": payload["backup.remote.enabled"] == "1"},
+        ip=client_ip(request),
+    )
+    commit_retry(db)
+    kind = {"s3": "S3 兼容对象存储", "webdav": "WebDAV"}.get(payload["backup.remote.type"], "未启用")
+    return redirect("/admin/backups", f"远端存储设置已保存（{kind}）")
+
+
+@router.post("/backups/remote/test")
+async def test_remote_storage(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+    _csrf: None = Depends(csrf_protect),
+):
+    """用**表单当前值**试连一次，不落库——先测通再保存，避免「存了个错的配置」。"""
+    form = dict(await request.form())
+    cfg = settings_svc.get_remote_config(db, override=_remote_override(form))
+    try:
+        message = backup_svc.remote_test(cfg)
+    except Exception as exc:  # noqa: BLE001 - 远端异常统一转成页面提示
+        log.warning("远端存储测试失败：%s", exc)
+        return redirect("/admin/backups", f"连接失败：{exc}", "err")
+    return redirect("/admin/backups", message)
+
+
+@router.post("/backups/remote/upload")
+def upload_latest_to_remote(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+    _csrf: None = Depends(csrf_protect),
+):
+    """把本地最新一份备份补传到远端（启用远端前就有的备份、或上次上传失败时用）。"""
+    result = backup_svc.sync_remote(db)
+    log_action(
+        db, user, "backup", "backup_remote", None,
+        new={"uploaded": result["uploaded"], "target": result["target"], "error": result["error"]},
+        ip=client_ip(request),
+    )
+    commit_retry(db)
+    if result["skipped"]:
+        return redirect("/admin/backups", result["error"] or "远端存储未启用，未上传", "err")
+    if result["error"]:
+        return redirect("/admin/backups", f"上传失败：{result['error']}", "err")
+    msg = f"已上传到远端：{result['target']}"
+    if result["pruned"]:
+        msg += f"（清理远端旧备份 {result['pruned']} 份）"
+    return redirect("/admin/backups", msg)
+
+
+@router.post("/backups/remote/delete")
+def delete_remote_backup(
+    request: Request,
+    name: str = Form(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+    _csrf: None = Depends(csrf_protect),
+):
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return redirect("/admin/backups?remote=1", "远端文件名不合法", "err")
+    try:
+        backup_svc.remote_delete(db, name)
+    except Exception as exc:  # noqa: BLE001
+        return redirect("/admin/backups?remote=1", f"删除远端备份失败：{exc}", "err")
+    log_action(db, user, "delete", "backup_remote", None, old={"file": name}, ip=client_ip(request))
+    commit_retry(db)
+    return redirect("/admin/backups?remote=1", f"已删除远端备份 {name}")
+
+
+@router.post("/backups/remote/restore")
+def restore_from_remote(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    name: str = Form(...),
+    restore_config: str = Form("1"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+    _csrf: None = Depends(csrf_protect),
+):
+    """从远端拉回一份备份并恢复（走与本地导入完全相同的待恢复流程）。"""
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return redirect("/admin/backups?remote=1", "远端文件名不合法", "err")
+    dest_dir = Path(settings_svc.get_backup_config(db)["dir"])
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"remote-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{name}"
+    try:
+        backup_svc.remote_download(db, name, dest)
+        manifest = backup_svc.validate_archive(dest)
+    except ValueError as exc:
+        dest.unlink(missing_ok=True)
+        return redirect("/admin/backups?remote=1", f"远端备份校验失败：{exc}", "err")
+    except Exception as exc:  # noqa: BLE001
+        dest.unlink(missing_ok=True)
+        log.exception("从远端拉取备份失败")
+        return redirect("/admin/backups?remote=1", f"从远端拉取失败：{exc}", "err")
+    backup_svc.schedule_restore(dest, restore_config=(restore_config == "1"))
+    log_action(
+        db, user, "import", "backup_remote", None,
+        new={"file": name, "manifest": manifest}, ip=client_ip(request),
+    )
+    commit_retry(db)
+    background_tasks.add_task(_restart_after_import)
+    return redirect(
+        "/admin/backups",
+        "已从远端拉回备份：系统将在数秒后自动重启并恢复数据，约 30 秒后刷新页面即可。",
+    )
 
 
 # ------------------------------------------------------------- 短信验证设置

@@ -50,6 +50,9 @@ SECRET_SETTING_KEYS = (
     "sms.multisms_sk",
     # 安全入口字符串等同「隐藏地址」，一旦泄露门牌就失效，同样不随备份外流
     "gate.path",
+    # 远端备份存储凭据（S3 Secret Key / WebDAV 密码）
+    "backup.remote.s3.secret_key",
+    "backup.remote.webdav.password",
 )
 
 _FMT = "%Y-%m-%d %H:%M:%S"

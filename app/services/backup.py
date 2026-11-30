@@ -353,7 +353,130 @@ def run_backup_job(db=None, force: bool = False) -> dict:
     result.update(
         {"file": path.name, "size": path.stat().st_size, "pruned": removed, "skipped": False}
     )
+    # 本地已落地，再推一份到远端（S3 / WebDAV）。远端失败不影响本次备份结论。
+    result["remote"] = sync_remote(db, path)
     return result
+
+
+# ------------------------------------------------------------------ 远端副本
+REMOTE_LAST_AT = "backup.remote.last_at"
+REMOTE_LAST_RESULT = "backup.remote.last_result"
+REMOTE_LAST_FILE = "backup.remote.last_file"
+
+
+def _record_remote(db, ok: bool, message: str, file: str = "") -> None:
+    """把远端上传结果回写到 app_settings（页面展示用）。失败只记日志。"""
+    if db is None:
+        return
+    try:
+        settings_svc.set_(db, REMOTE_LAST_AT, datetime.now().isoformat(timespec="seconds"))
+        settings_svc.set_(db, REMOTE_LAST_RESULT, ("✅ " if ok else "❌ ") + message[:400])
+        if file:
+            settings_svc.set_(db, REMOTE_LAST_FILE, file)
+        db.commit()
+    except Exception:  # pragma: no cover - 状态写不进去不影响备份
+        log.exception("回写远端上传状态失败")
+
+
+def _prune_remote(client, keep: int) -> int:
+    """远端只保留最近 keep 份备份（keep<=0 表示不清理）。"""
+    if keep <= 0:
+        return 0
+    items = client.list_backups()
+    removed = 0
+    for it in items[keep:]:
+        try:
+            client.delete(it["name"])
+            removed += 1
+        except Exception as exc:
+            log.warning("删除远端旧备份失败 %s: %s", it.get("name"), exc)
+    return removed
+
+
+def sync_remote(db=None, path: Path | None = None) -> dict:
+    """把本地备份 zip 上传到远端，并按配置清理旧副本。
+
+    **永不抛异常**：本地备份已经成功，远端失败只意味着「异地副本没成」，
+    必须回写状态让管理员看见，但不能把整个备份任务判为失败。
+    返回 dict：{skipped, uploaded, target, pruned, error}
+    """
+    from . import remote_storage as rs
+
+    out: dict[str, Any] = {"skipped": True, "uploaded": False, "target": "", "pruned": 0, "error": None}
+    if db is None:
+        out["error"] = "无数据库会话，跳过远端上传"
+        return out
+    try:
+        cfg = settings_svc.get_remote_config(db)
+    except Exception as exc:  # pragma: no cover
+        log.exception("读取远端配置失败")
+        out["error"] = f"读取远端配置失败：{exc}"
+        return out
+    if not cfg["enabled"] or cfg["type"] == "none":
+        return out
+
+    if path is None:
+        files = sorted(
+            _resolve_backup_dir(db).glob(f"{ARCHIVE_PREFIX}*.zip"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if not files:
+            out["error"] = "本地没有可上传的备份文件"
+            _record_remote(db, False, out["error"])
+            return out
+        path = files[0]
+
+    try:
+        client = rs.make_client(cfg)
+        out["target"] = client.upload(path, path.name)
+        out["uploaded"] = True
+        out["skipped"] = False
+        out["pruned"] = _prune_remote(client, cfg["keep"])
+        msg = f"已上传 {path.name} → {out['target']}"
+        if out["pruned"]:
+            msg += f"（清理远端旧备份 {out['pruned']} 份）"
+        _record_remote(db, True, msg, path.name)
+        log.info(msg)
+    except Exception as exc:  # noqa: BLE001 - 远端任何异常都不该冒泡
+        out["error"] = str(exc)
+        log.warning("远端备份上传失败（本地备份不受影响）：%s", exc)
+        _record_remote(db, False, f"上传失败：{exc}", path.name)
+    return out
+
+
+# 远端操作的薄封装：路由层只跟这几个函数打交道，不直接碰 remote_storage，
+# 好处是测试里可以整块 monkeypatch 掉，不用真连网络。
+def remote_kind_label(cfg: dict) -> str:
+    from . import remote_storage as rs
+
+    return rs.kind_label(cfg)
+
+
+def remote_test(cfg: dict) -> str:
+    from . import remote_storage as rs
+
+    if (cfg.get("type") or "none") == "none":
+        raise rs.RemoteError("未选择远端存储类型（可选 S3 兼容对象存储 / WebDAV）")
+    return rs.make_client(cfg).test()
+
+
+def remote_list(db) -> list[dict]:
+    from . import remote_storage as rs
+
+    return rs.make_client(settings_svc.get_remote_config(db)).list_backups()
+
+
+def remote_delete(db, name: str) -> None:
+    from . import remote_storage as rs
+
+    rs.make_client(settings_svc.get_remote_config(db)).delete(name)
+
+
+def remote_download(db, name: str, dest: Path) -> Path:
+    from . import remote_storage as rs
+
+    return rs.make_client(settings_svc.get_remote_config(db)).download(name, dest)
 
 
 # ------------------------------------------------------------------ 导入

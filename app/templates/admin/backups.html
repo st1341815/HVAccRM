@@ -118,4 +118,158 @@
   </form>
   <p class="muted small">保存路径为容器内路径（NAS 上 = 宿主机挂载点，如 <code>/data/backups</code> → <code>/vol1/1000/Docker/Hvaccrm/data/backups</code>）。修改后定时任务立即按新设置重排。</p>
 </section>
+
+<section class="card">
+  <h2>异地副本（对象存储 S3 / WebDAV）</h2>
+  <p class="muted small" style="margin:.2rem 0 .6rem">
+    本地备份生成成功后，再推一份到远端，防「NAS 磁盘 / 卷整块挂掉时备份跟着一起没」。
+    远端<b>只作副本</b>：zip 始终先在本地备份目录生成，恢复也从本地读——对象存储给不了 SQLite 在线备份需要的本地文件句柄。
+  </p>
+  {% if remote.last_at %}
+  <p class="muted small">
+    最近一次远端同步：<b>{{ remote.last_at }}</b>
+    {% if remote.last_file %}（{{ remote.last_file }}）{% endif %}
+    <br>{{ remote.last_result }}
+  </p>
+  {% endif %}
+  {% if remote.type != 'none' and not remote.enabled %}
+  <p class="muted small">已配置 {{ remote_kind_label }}，但「自动上传」未勾选——目前只有手动点「上传最新备份」才会推送。</p>
+  {% endif %}
+
+  <form method="post" action="/admin/backups/remote/settings" id="remote-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="checkline">
+      <label><input type="checkbox" name="enabled" value="1" {{ 'checked' if remote.enabled else '' }}> 每次备份成功后自动上传到远端</label>
+    </div>
+    <div class="checkline">
+      <label class="inline-label">存储类型
+        <select name="type" id="remote-type">
+          <option value="none" {{ 'selected' if remote.type == 'none' else '' }}>不启用</option>
+          <option value="s3" {{ 'selected' if remote.type == 's3' else '' }}>S3 兼容对象存储</option>
+          <option value="webdav" {{ 'selected' if remote.type == 'webdav' else '' }}>WebDAV</option>
+        </select>
+      </label>
+      <label class="inline-label">远端目录前缀
+        <input name="prefix" value="{{ remote.prefix }}" placeholder="hvaccrm">
+      </label>
+      <label class="inline-label">远端保留份数
+        <input name="keep" type="number" min="0" max="999" value="{{ remote.keep }}">
+      </label>
+    </div>
+
+    <div id="remote-s3" style="margin:.5rem 0 0">
+      <div class="checkline">
+        <label class="inline-label">Endpoint
+          <input name="s3_endpoint" value="{{ remote.s3.endpoint }}" placeholder="https://s3.us-east-1.amazonaws.com 或 http://192.168.1.9:9000" size="46">
+        </label>
+        <label class="inline-label">Region
+          <input name="s3_region" value="{{ remote.s3.region }}" placeholder="us-east-1" size="14">
+        </label>
+      </div>
+      <div class="checkline">
+        <label class="inline-label">Bucket
+          <input name="s3_bucket" value="{{ remote.s3.bucket }}" placeholder="hvaccrm-backup" size="22">
+        </label>
+        <label class="inline-label">Access Key
+          <input name="s3_access_key" value="{{ remote.s3.access_key }}" placeholder="AKIA..." size="26">
+        </label>
+        <label class="inline-label">Secret Key
+          <input name="s3_secret_key" type="password" value="" autocomplete="new-password"
+                 placeholder="{{ remote_secret_mask(remote.s3.secret_key) or '未设置' }}" size="26">
+        </label>
+      </div>
+      <div class="checkline">
+        <label><input type="checkbox" name="s3_path_style" value="1" {{ 'checked' if remote.s3.path_style else '' }}>
+          path-style 寻址（<code>endpoint/bucket/key</code>）——MinIO 等自建服务必须勾选；AWS / 阿里云 OSS / 腾讯云 COS 两种都行
+        </label>
+      </div>
+    </div>
+
+    <div id="remote-webdav" style="margin:.5rem 0 0">
+      <div class="checkline">
+        <label class="inline-label">地址
+          <input name="webdav_url" value="{{ remote.webdav.url }}" placeholder="https://dav.jianguoyun.com/dav/hvaccrm" size="46">
+        </label>
+      </div>
+      <div class="checkline">
+        <label class="inline-label">用户名
+          <input name="webdav_username" value="{{ remote.webdav.username }}" autocomplete="off" size="22">
+        </label>
+        <label class="inline-label">密码 / 应用密码
+          <input name="webdav_password" type="password" value="" autocomplete="new-password"
+                 placeholder="{{ remote_secret_mask(remote.webdav.password) or '未设置' }}" size="22">
+        </label>
+      </div>
+      <p class="muted small">坚果云要用「应用密码」而不是登录密码；Nextcloud / 群晖填到目标目录为止，系统会在其下自动建 <code>前缀</code> 子目录。</p>
+    </div>
+
+    <div class="checkline" style="margin-top:.7rem">
+      <button type="submit">保存远端设置</button>
+      <button type="submit" formaction="/admin/backups/remote/test" class="btn ghost">测试连接</button>
+    </div>
+    <p class="muted small">「测试连接」用当前表单里填的值试连一次，<b>不保存</b>——先测通再保存。密钥留空 = 沿用已保存的值。</p>
+  </form>
+
+  <form method="post" action="/admin/backups/remote/upload" style="margin-top:.6rem">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn ghost">上传最新备份到远端</button>
+    {% if remote.type != 'none' %}
+    <a class="btn ghost" href="/admin/backups?remote=1">查看远端备份</a>
+    {% endif %}
+  </form>
+</section>
+
+{% if remote_files is not none %}
+<section class="card">
+  <h2>远端备份（{{ remote_kind_label }}{% if remote.prefix %} / {{ remote.prefix }}{% endif %}）</h2>
+  {% if remote_error %}
+  <p class="muted small" style="color:#dc2626">读取远端列表失败：{{ remote_error }}</p>
+  {% endif %}
+  {% if remote_files %}
+  <table class="tight">
+    <thead><tr><th>文件</th><th>大小</th><th>远端时间</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for r in remote_files %}
+      <tr>
+        <td>{{ r.name }}</td>
+        <td>{{ (r.size / 1024)|number(0) }} KB</td>
+        <td>{{ r.mtime }}</td>
+        <td>
+          <form method="post" action="/admin/backups/remote/restore" class="inline"
+                onsubmit="return confirm('从远端拉回 {{ r.name }} 并覆盖当前全部数据？系统会自动重启。');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="name" value="{{ r.name }}">
+            <button class="btn danger">拉回并恢复</button>
+          </form>
+          <form method="post" action="/admin/backups/remote/delete" class="inline"
+                onsubmit="return confirm('删除远端备份 {{ r.name }}？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="name" value="{{ r.name }}">
+            <button class="btn ghost">删除</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% elif not remote_error %}
+  <p class="muted">远端还没有备份。点上方「上传最新备份到远端」推一份，或等下次自动备份。</p>
+  {% endif %}
+</section>
+{% endif %}
+
+<script>
+(function () {
+  var sel = document.getElementById('remote-type');
+  var s3 = document.getElementById('remote-s3');
+  var wd = document.getElementById('remote-webdav');
+  if (!sel || !s3 || !wd) return;
+  function sync() {
+    s3.style.display = sel.value === 's3' ? '' : 'none';
+    wd.style.display = sel.value === 'webdav' ? '' : 'none';
+  }
+  sel.addEventListener('change', sync);
+  sync();
+})();
+</script>
 {% endblock %}

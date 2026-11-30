@@ -202,6 +202,7 @@ crm/
 | 金额隔离（设计师/安装工） | `permissions.py::can_see_amount` + 模板判断 |
 | 会话失效（session_version +1） | `routers/admin.py` / `auth.py` |
 | 全功能备份 / 导入（db + media + config zip） | `services/backup.py` + `scheduler.py` |
+| 备份异地副本（S3 / WebDAV） | `services/remote_storage.py` + `services/backup.py::sync_remote` |
 
 ## 5. 验证
 
@@ -228,13 +229,14 @@ BASE_URL=http://127.0.0.1:8090 ADMIN_PW='<admin 密码>' bash scripts/smoke_test
 ## 7. 运维
 
 - 备份：**默认每日 03:00 + 每周一 04:00**，用 SQLite 在线备份 API 生成 `crm-backup-*.zip`（db + media + config）写入 `data/backups/`；路径 / 频率 / 保留份数（默认 30）可在后台「备份」页修改，改完即时重排；支持手动备份、下载与导入恢复（导入后进程自动重启生效）。
+- 异地副本：备份成功后可选自动上传到 **S3 兼容对象存储**（AWS S3 / MinIO / 阿里云 OSS / 腾讯云 COS）或 **WebDAV**（坚果云 / Nextcloud / 群晖），远端保留份数可配；本地路径始终是主存储，远端只作副本，失败不影响本地备份。
 - 媒体：`data/media/{customer_id}/{kind}/{uuid}.jpg` + `_thumb.webp`，DB 只存相对路径，文件名不含客户名/房号。
 - 日志：stdout + `data/logs/crm.log`（2MB × 3 轮转）；级别由 `LOG_LEVEL` 控制。
 - 首次启动自动建库建表并创建 admin（`ADMIN_USER` / `ADMIN_PASS`，仅首次生效）。
 
 ## 8. 版本说明
 
-当前版本 **v1.17.0**（2026-11-27）。v1.8 以来的主线：
+当前版本 **v1.18.0**（2026-11-30）。v1.8 以来的主线：
 
 | 版本 | 主题 |
 |---|---|
@@ -254,6 +256,7 @@ BASE_URL=http://127.0.0.1:8090 ADMIN_PW='<admin 密码>' bash scripts/smoke_test
 | v1.15.x | 结算单改版（工程地址取客户楼盘+房号、去签字栏、打印留痕）；首页看板年利润改为只统计已结算合同 |
 | v1.16.x | **首页看板 2.0**：方案化可拖拽看板（25 个指标、9 种图形、多方案切换）；编辑态改草稿模式，改动手动保存才落库；模块库标注「已添加」 |
 | v1.17.0 | **角色权限矩阵可自定义**：销售/设计师/安装工/财务的权限点可勾选保存、21 个权限点补中文释义与分组、管理员列锁死全权防自锁 |
+| v1.18.0 | **备份异地副本**：备份成功后自动推一份到 S3 兼容对象存储 / WebDAV（SigV4 手写、零新依赖），远端保留份数可配、可从远端拉回并恢复；远端失败不影响本地备份 |
 
 预构建镜像在 **Docker Hub** `13uncle/hvaccrm`，tag 与 Release 同名（`:latest` 跟随最近一次推送），源码见 GitHub Release。
 

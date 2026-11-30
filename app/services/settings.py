@@ -40,6 +40,25 @@ _STATIC_DEFAULTS: dict[str, str] = {
     "backup.weekly.enabled": "1",
     "backup.weekly.dow": "0",     # 0=周一 … 6=周日（APScheduler day_of_week）
     "backup.weekly.hour": "4",    # 0-23
+    # ---- 远端副本（异地备份）：S3 兼容对象存储 / WebDAV ----
+    # 本地备份成功后自动上传一份到远端。远端只作异地副本，绝不替代本地目录。
+    "backup.remote.enabled": "0",
+    "backup.remote.type": "none",       # none | s3 | webdav
+    "backup.remote.prefix": "hvaccrm",  # 远端目录前缀（bucket 内 / WebDAV 子目录）
+    "backup.remote.keep": "10",         # 远端保留份数（0 = 不清理）
+    # S3 兼容对象存储（AWS S3 / MinIO / 阿里云 OSS / 腾讯云 COS / 七牛 …）
+    "backup.remote.s3.endpoint": "",
+    "backup.remote.s3.region": "us-east-1",
+    "backup.remote.s3.bucket": "",
+    "backup.remote.s3.access_key": "",
+    "backup.remote.s3.path_style": "1",  # 1 = path-style（自建 MinIO 必须），0 = virtual-hosted
+    # WebDAV（坚果云 / Nextcloud / 群晖 / Alist …）
+    "backup.remote.webdav.url": "",
+    "backup.remote.webdav.username": "",
+    # 上传状态（由 backup.sync_remote 回写，仅供页面展示）
+    "backup.remote.last_at": "",
+    "backup.remote.last_result": "",
+    "backup.remote.last_file": "",
     # ---- 短信验证（外网登录双因素）----
     "sms.enabled": "0",           # 总开关：关 = 功能完全回到现状（内网外网都不要求验证码）
     "sms.provider": "console",    # console(调试模式) | zhenzi | tencent | aliyun
@@ -130,6 +149,69 @@ def get_backup_config(db: Session) -> dict:
         "weekly_dow": _int("backup.weekly.dow", 0, 6, 0),
         "weekly_hour": _int("backup.weekly.hour", 0, 23, 4),
     }
+
+
+# 远端密钥类设置键：后台脱敏回显，备份打包时从 app_settings 剔除。
+# （Access Key 不在此列——它本来就会出现在请求签名里，且需明文回显便于核对；
+#   真正的凭据是 Secret Key / WebDAV 密码。）
+REMOTE_SECRET_KEYS = (
+    "backup.remote.s3.secret_key",
+    "backup.remote.webdav.password",
+)
+REMOTE_TYPES = ("none", "s3", "webdav")
+
+
+def get_remote_config(db: Session, override: dict[str, str] | None = None) -> dict:
+    """远端副本配置（类型化）。
+
+    `override` 用于「测试连接」——直接用表单里刚填的值试，不必先存库。
+    调用方负责：密钥留空时不放进 override（表示「沿用已保存的」）。
+    """
+    raw = all_settings(db)
+    if override:
+        raw = {**raw, **{k: v for k, v in override.items() if v is not None}}
+
+    def _str(key: str) -> str:
+        return (raw.get(key) or "").strip()
+
+    def _int(key: str, lo: int, hi: int, fallback: int) -> int:
+        try:
+            v = int(raw.get(key, fallback))
+        except (TypeError, ValueError):
+            return fallback
+        return max(lo, min(hi, v))
+
+    type_ = _str("backup.remote.type").lower() or "none"
+    if type_ not in REMOTE_TYPES:
+        type_ = "none"
+    return {
+        "enabled": raw.get("backup.remote.enabled", "0") == "1",
+        "type": type_,
+        "prefix": _str("backup.remote.prefix").strip("/"),
+        "keep": _int("backup.remote.keep", 0, 999, 10),
+        "s3": {
+            "endpoint": _str("backup.remote.s3.endpoint"),
+            "region": _str("backup.remote.s3.region") or "us-east-1",
+            "bucket": _str("backup.remote.s3.bucket"),
+            "access_key": _str("backup.remote.s3.access_key"),
+            "secret_key": _str("backup.remote.s3.secret_key"),
+            "path_style": raw.get("backup.remote.s3.path_style", "1") == "1",
+        },
+        "webdav": {
+            "url": _str("backup.remote.webdav.url"),
+            "username": _str("backup.remote.webdav.username"),
+            "password": _str("backup.remote.webdav.password"),
+        },
+        "last_at": _str("backup.remote.last_at"),
+        "last_result": _str("backup.remote.last_result"),
+        "last_file": _str("backup.remote.last_file"),
+    }
+
+
+def save_remote_config(db: Session, cfg: dict[str, str]) -> None:
+    for key, value in cfg.items():
+        if key.startswith("backup.remote."):
+            set_(db, key, value)
 
 
 def get_sms_config(db: Session) -> dict:
