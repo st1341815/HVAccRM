@@ -436,6 +436,37 @@ def backups_page(
     )
 
 
+@router.get("/backups/remote/list")
+def remote_list_fragment(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+):
+    """「查看远端备份」按钮的 AJAX 端点：只回列表片段，不重载整页。
+
+    以前是 `<a href="/admin/backups?remote=1">`，整页重新渲染，而远端列表在页面最末尾，
+    用户点完被甩到底部、还得再滚一次才看得见（v1.18.3 改成就地展开）。
+    """
+    rcfg = settings_svc.get_remote_config(db)
+    files: list[dict] | None = None
+    error: str | None = None
+    if not rcfg["enabled"] or rcfg["type"] == "none":
+        error = "远端副本未启用"
+    else:
+        try:
+            files = backup_svc.remote_list(db)
+        except Exception as exc:  # noqa: BLE001 - 远端任何异常都只做提示
+            error = str(exc)
+    return render(
+        request,
+        "admin/_remote_list.html",
+        remote=rcfg,
+        remote_kind_label=backup_svc.remote_kind_label(rcfg),
+        remote_files=files,
+        remote_error=error,
+    )
+
+
 @router.post("/backups/run")
 def run_backup(
     request: Request,

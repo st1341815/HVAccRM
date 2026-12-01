@@ -374,6 +374,8 @@ label { display: block; font-size: .85rem; color: var(--ink); }
    「保存路径 / 保留份数」「Endpoint / Bucket」都踩过。已用 form.stack（gap:.6rem）
    的表单不需要这个类，所以它只管没有 gap 的裸表单。 */
 .rows { display: flex; flex-direction: column; gap: .5rem; }
+/* 「查看远端备份」就地展开出来的列表容器：与上方按钮拉开距离 */
+.remote-list { margin-top: .6rem; }
 /* ⚠️ select 必须显式 width:auto。全局 input/select 是 width:100%，若在 flex 里再配
    flex:0 0 auto，它的基准宽就取「label 内容盒全宽」且不许收缩 → 撑出 label 右边
    32~59px，压到下一个 label 的文字上。备份页「存储类型」的 select 压住「远端目录前缀」

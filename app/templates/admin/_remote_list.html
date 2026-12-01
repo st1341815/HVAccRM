@@ -1,0 +1,36 @@
+{# 远端备份列表片段：既用于整页渲染（?remote=1 / POST 后跳回），
+   也用于「查看远端备份」按钮的 AJAX 原地展开（返回的整段 HTML 直接塞进 #remote-list）。
+   变量：remote_files（None=还没取）、remote_error、remote_kind_label、remote、csrf_token #}
+{% if remote_error %}
+<p class="muted small" style="color:#dc2626">读取远端列表失败：{{ remote_error }}</p>
+{% elif remote_files %}
+<p class="muted small">共 {{ remote_files|length }} 份 · {{ remote_kind_label }}{% if remote.prefix %} / {{ remote.prefix }}{% endif %}</p>
+<table class="tight">
+  <thead><tr><th>文件</th><th>大小</th><th>远端时间</th><th>操作</th></tr></thead>
+  <tbody>
+  {% for r in remote_files %}
+    <tr>
+      <td>{{ r.name }}</td>
+      <td>{{ (r.size / 1024)|number(0) }} KB</td>
+      <td>{{ r.mtime }}</td>
+      <td>
+        <form method="post" action="/admin/backups/remote/restore" class="inline"
+              onsubmit="return confirm('从远端拉回 {{ r.name }} 并覆盖当前全部数据？系统会自动重启。');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="name" value="{{ r.name }}">
+          <button class="btn danger">拉回并恢复</button>
+        </form>
+        <form method="post" action="/admin/backups/remote/delete" class="inline"
+              onsubmit="return confirm('删除远端备份 {{ r.name }}？');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="name" value="{{ r.name }}">
+          <button class="btn ghost">删除</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">远端还没有备份。点上方「上传最新备份到远端」推一份，或等下次自动备份。</p>
+{% endif %}

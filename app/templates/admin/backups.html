@@ -214,49 +214,18 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="btn ghost">上传最新备份到远端</button>
     {% if remote.type != 'none' %}
-    <a class="btn ghost" href="/admin/backups?remote=1">查看远端备份</a>
+    <button type="button" class="btn ghost" id="remote-list-btn"
+            data-loaded="{{ '1' if remote_files is not none else '0' }}">查看远端备份</button>
     {% endif %}
   </form>
-</section>
 
-{% if remote_files is not none %}
-<section class="card">
-  <h2>远端备份（{{ remote_kind_label }}{% if remote.prefix %} / {{ remote.prefix }}{% endif %}）</h2>
-  {% if remote_error %}
-  <p class="muted small" style="color:#dc2626">读取远端列表失败：{{ remote_error }}</p>
-  {% endif %}
-  {% if remote_files %}
-  <table class="tight">
-    <thead><tr><th>文件</th><th>大小</th><th>远端时间</th><th>操作</th></tr></thead>
-    <tbody>
-    {% for r in remote_files %}
-      <tr>
-        <td>{{ r.name }}</td>
-        <td>{{ (r.size / 1024)|number(0) }} KB</td>
-        <td>{{ r.mtime }}</td>
-        <td>
-          <form method="post" action="/admin/backups/remote/restore" class="inline"
-                onsubmit="return confirm('从远端拉回 {{ r.name }} 并覆盖当前全部数据？系统会自动重启。');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="hidden" name="name" value="{{ r.name }}">
-            <button class="btn danger">拉回并恢复</button>
-          </form>
-          <form method="post" action="/admin/backups/remote/delete" class="inline"
-                onsubmit="return confirm('删除远端备份 {{ r.name }}？');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="hidden" name="name" value="{{ r.name }}">
-            <button class="btn ghost">删除</button>
-          </form>
-        </td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% elif not remote_error %}
-  <p class="muted">远端还没有备份。点上方「上传最新备份到远端」推一份，或等下次自动备份。</p>
+  {% if remote.type != 'none' %}
+  {# 远端列表就地展开：不整页刷新、不跳页面底部。?remote=1（POST 后跳回）时直接带上内容。 #}
+  <div id="remote-list" class="remote-list"{% if remote_files is none %} hidden{% endif %}>
+    {% if remote_files is not none %}{% include "admin/_remote_list.html" %}{% endif %}
+  </div>
   {% endif %}
 </section>
-{% endif %}
 
 <script>
 (function () {
@@ -270,6 +239,36 @@
   }
   sel.addEventListener('change', sync);
   sync();
+})();
+
+/* 「查看远端备份」：原地展开，不整页刷新（以前走 /admin/backups?remote=1 会重载整页，
+   而列表在页面最底部，用户得再滚一次才看得见）。 */
+(function () {
+  var btn = document.getElementById('remote-list-btn');
+  var box = document.getElementById('remote-list');
+  if (!btn || !box) return;
+  var loaded = btn.dataset.loaded === '1';
+  btn.addEventListener('click', function () {
+    if (!box.hidden) {
+      box.hidden = true;
+      btn.textContent = '查看远端备份';
+      return;
+    }
+    box.hidden = false;
+    btn.textContent = '收起';
+    box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (loaded) return;
+    btn.disabled = true;
+    var label = btn.textContent;
+    btn.textContent = '读取中…';
+    fetch('/admin/backups/remote/list', { credentials: 'same-origin' })
+      .then(function (r) { return r.text(); })
+      .then(function (html) { box.innerHTML = html; loaded = true; })
+      .catch(function (e) {
+        box.innerHTML = '<p class="muted small" style="color:#dc2626">读取失败：' + e + '</p>';
+      })
+      .finally(function () { btn.disabled = false; btn.textContent = loaded ? '收起' : label; });
+  });
 })();
 </script>
 {% endblock %}
