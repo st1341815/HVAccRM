@@ -368,6 +368,12 @@ form.tight-stack { gap: .3rem; }
 form.inline { display: inline-flex; gap: .3rem; align-items: center; }
 label { display: block; font-size: .85rem; color: var(--ink); }
 .checkline { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
+/* 纵向排列的表单行容器：行与行之间留出间距。
+   .inline-label / .checkline 都是块级 flex 容器、默认 margin 为 0，相邻两行的
+   输入框边框会上下贴死（实测间距 0px），看起来像叠在一起 —— 备份设置页
+   「保存路径 / 保留份数」「Endpoint / Bucket」都踩过。已用 form.stack（gap:.6rem）
+   的表单不需要这个类，所以它只管没有 gap 的裸表单。 */
+.rows { display: flex; flex-direction: column; gap: .5rem; }
 /* ⚠️ select 必须显式 width:auto。全局 input/select 是 width:100%，若在 flex 里再配
    flex:0 0 auto，它的基准宽就取「label 内容盒全宽」且不许收缩 → 撑出 label 右边
    32~59px，压到下一个 label 的文字上。备份页「存储类型」的 select 压住「远端目录前缀」

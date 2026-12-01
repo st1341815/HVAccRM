@@ -73,7 +73,7 @@
 
 <section class="card">
   <h2>导入备份（恢复数据）</h2>
-  <form method="post" action="/admin/backups/import" enctype="multipart/form-data"
+  <form method="post" action="/admin/backups/import" enctype="multipart/form-data" class="rows"
         onsubmit="return confirm('导入将【覆盖】当前全部数据（数据库 + 媒体 + 设置），导入后系统会自动重启。确定继续？');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="file" name="file" accept=".zip" required>
@@ -85,7 +85,7 @@
 
 <section class="card">
   <h2>备份设置</h2>
-  <form method="post" action="/admin/backups/settings">
+  <form method="post" action="/admin/backups/settings" class="rows">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="inline-label">保存路径
       <input name="dir" value="{{ cfg.dir }}" placeholder="{{ default_dir }}">
@@ -136,7 +136,7 @@
   <p class="muted small">已配置 {{ remote_kind_label }}，但「自动上传」未勾选——目前只有手动点「上传最新备份」才会推送。</p>
   {% endif %}
 
-  <form method="post" action="/admin/backups/remote/settings" id="remote-form">
+  <form method="post" action="/admin/backups/remote/settings" id="remote-form" class="rows">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="checkline">
       <label><input type="checkbox" name="enabled" value="1" {{ 'checked' if remote.enabled else '' }}> 每次备份成功后自动上传到远端</label>
@@ -157,7 +157,7 @@
       </label>
     </div>
 
-    <div id="remote-s3" style="margin:.5rem 0 0">
+    <div id="remote-s3" class="rows">
       <div class="checkline">
         <label class="inline-label">Endpoint
           <input name="s3_endpoint" value="{{ remote.s3.endpoint }}" placeholder="https://s3.us-east-1.amazonaws.com 或 http://192.168.1.9:9000" size="46">
@@ -185,7 +185,7 @@
       </div>
     </div>
 
-    <div id="remote-webdav" style="margin:.5rem 0 0">
+    <div id="remote-webdav" class="rows">
       <div class="checkline">
         <label class="inline-label">地址
           <input name="webdav_url" value="{{ remote.webdav.url }}" placeholder="https://dav.jianguoyun.com/dav/hvaccrm" size="46">
@@ -203,7 +203,7 @@
       <p class="muted small">坚果云要用「应用密码」而不是登录密码；Nextcloud / 群晖填到目标目录为止，系统会在其下自动建 <code>前缀</code> 子目录。</p>
     </div>
 
-    <div class="checkline" style="margin-top:.7rem">
+    <div class="checkline">
       <button type="submit">保存远端设置</button>
       <button type="submit" formaction="/admin/backups/remote/test" class="btn ghost">测试连接</button>
     </div>
