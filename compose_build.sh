@@ -1,12 +1,12 @@
 #!/bin/sh
 # HVAccRM 增量重建脚本（部署辅助，<不是业务代码>）
 #
-# 用法：上传到 /vol1/1000/Docker/Hvaccrm/ 后，用 docker:cli 容器执行：
+# 用法：上传到「含 docker-compose.yml 的部署目录」后，用 docker:cli 容器执行：
 #   docker container create --image docker:cli --name <name> \
 #     --mount /var/run/docker.sock:/var/run/docker.sock:rw \
-#     --mount /vol1/1000:/vol1/1000:rw \
-#     --cmd sh --cmd /vol1/1000/Docker/Hvaccrm/compose_build.sh --start --yes
-# 然后读 /vol1/1000/Docker/Hvaccrm/build_result.log（或另起 http server 读）。
+#     --mount <宿主机部署根目录>:<宿主机部署根目录>:rw \
+#     --cmd sh --cmd <宿主机部署目录>/compose_build.sh --start --yes
+# 然后读 <宿主机部署目录>/build_result.log（或另起 http server 读）。
 #
 # ⚠️ 每次部署前：把下面这行的 tag 更新为「当前线上版本号」，
 #    以便新版本出问题时能 docker image tag <tag> hvaccrm:local 一键回滚。
@@ -18,9 +18,11 @@
 #
 # 📌 健康检查「文件名即数据」通道：沙箱有时连不上 NAS 的 Docker 映射端口，
 #    读不到 build_result.log 正文，所以把 /health 结果编码进文件名，
-#    外部用 `trim-cli file ls /vol1/1000/Docker/Hvaccrm/` 即可读回版本号与状态。
-cd /vol1/1000/Docker/Hvaccrm || exit 1
-DIR=/vol1/1000/Docker/Hvaccrm
+#    外部列一下部署目录即可读回版本号与状态（文件名形如 health_statusokdbtrueversionX.Y.Z.txt）。
+# 路径不写死：取脚本自身所在目录，放到哪个部署目录都能直接跑
+# （前提是容器里该路径与宿主机一致，见上面 --mount 的写法）。
+DIR=$(cd "$(dirname "$0")" && pwd)
+cd "$DIR" || exit 1
 exec > $DIR/build_result.log 2>&1
 
 echo "===== START BUILD $(date -Iseconds) ====="

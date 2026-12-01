@@ -9,13 +9,13 @@
 # 执行方式（NAS 无 SSH 时用 alpine 当 docker CLI 执行器，见 DEPLOY_NAS.md §3.1）：
 #   trim-cli ... docker container create --image alpine:3.20 --name crm-pull \
 #     --mount /var/run/docker.sock:/var/run/docker.sock:rw \
-#     --mount /vol1/1000:/vol1/1000:rw \
-#     --cmd sh --cmd /vol1/1000/Docker/Hvaccrm/nas_pull_deploy.sh --cmd 1.12.10 --start --yes
+#     --mount /volume1/docker:/volume1/docker:rw \
+#     --cmd sh --cmd /volume1/docker/hvaccrm/nas_pull_deploy.sh --cmd 1.12.10 --start --yes
 #
 # 注意：`docker container create --cmd` 按空格拆分参数，所以 --cmd 后面每个片段都要单列。
 set -x
 VER=$1
-DIR=/vol1/1000/Docker/Hvaccrm
+DIR=/volume1/docker/hvaccrm
 LOG=$DIR/pull_deploy.log
 IMG=13uncle/hvaccrm:$VER
 

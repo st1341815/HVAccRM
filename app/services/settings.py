@@ -30,7 +30,7 @@ def _default_backup_dir() -> str:
 
 
 _STATIC_DEFAULTS: dict[str, str] = {
-    # 备份保存目录（默认跟随 DATA_DIR；NAS 上 = /vol1/1000/Docker/Hvaccrm/data/backups）
+    # 备份保存目录（默认跟随 DATA_DIR；NAS 上 = /volume1/docker/hvaccrm/data/backups）
     # 保留最近 N 份 zip
     "backup.keep": "30",
     # 每日自动备份

@@ -14,8 +14,8 @@
 ----
     # 只生成 cases.json（不动图片）
     python3 scripts/export_case_snapshot.py \\
-        --db /vol1/1000/Docker/Hvaccrm/data/crm.db \\
-        --media /vol1/1000/Docker/Hvaccrm/data/media \\
+        --db /volume1/docker/hvaccrm/data/crm.db \\
+        --media /volume1/docker/hvaccrm/data/media \\
         --out dist/miniapp
 
     # 同时把图片压缩后复制出来，准备上传 CDN

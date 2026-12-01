@@ -1,6 +1,7 @@
 # NAS 部署用 compose（绝对主机路径，避免在 NAS 之外执行时 bind mount 解析错误）
-# 用法（在 NAS 上、于本目录内执行）：docker compose -f docker-compose.nas.yml up -d --build
-# 本机实际部署目录：/vol1/1000/Docker/Hvaccrm
+# 用法（在 NAS 上、于本目录内执行）：
+#   HVACCRM_ROOT=/volume1/docker/hvaccrm docker compose -f docker-compose.nas.yml up -d --build
+# HVACCRM_ROOT = 本目录在宿主机上的绝对路径（示例 /volume1/docker/hvaccrm，换成你自己的）
 services:
   hvaccrm:
     build: .
@@ -22,8 +23,8 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
     volumes:
-      - /vol1/1000/Docker/Hvaccrm/data:/data
-      - /vol1/1000/Docker/Hvaccrm/config:/config:ro
+      - ${HVACCRM_ROOT:?请先设置 HVACCRM_ROOT 为宿主机部署目录的绝对路径}/data:/data
+      - ${HVACCRM_ROOT:?请先设置 HVACCRM_ROOT 为宿主机部署目录的绝对路径}/config:/config:ro
     mem_limit: 512m
     healthcheck:
       test: ["CMD", "python", "-c", "import sys,urllib.request;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4).status==200 else 1)"]

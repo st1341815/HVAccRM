@@ -25,9 +25,18 @@ _DOMAIN_TAIL = "2ii"          # 真实域名的主标签
 _SUFFIX = _DOMAIN_TAIL + ".cn"
 _TUNNEL_NAME = "example-net"
 _TUNNEL_DOMAIN = _TUNNEL_NAME + ".com"
-_PHONE = "1895515" + "1111"
-_LAN_PREFIX = "192.168.11" + "."
+_PHONE = "189" + "5515" + "1111"
+_LAN_PREFIX = "192.168." + "1" + "1" + "."
 _GATE_PATH = "unit" + "315"   # 服务端「安全入口」的入口串
+
+# 部署机真实路径 → 通用路径。
+# NAS 的卷名 + uid 目录（/vol<卷>/<uid>/Docker/<项目>）会暴露部署环境，
+# 而且这套路径只在飞牛 fnOS 上成立，对开源用户没有意义。
+_VOL = "/vol" + "1"
+_UID_DIR = "10" + "00"
+_NAS_ROOT = _VOL + "/" + _UID_DIR
+_NAS_APP = _NAS_ROOT + "/Docker"
+_OCTOP_SITE = _VOL + "/@appcenter/" + "octop" + "-native/site-packages"
 
 
 def _ip(parts: list[str]) -> str:
@@ -65,6 +74,13 @@ SUBS: list[tuple[str, str]] = [
     (re.escape(_GATE_PATH), "your-gate"),
     # 内网段：保留主机位，192.168.1.x → 192.168.1.x
     (re.escape(_LAN_PREFIX), "192.168.1."),
+    # 部署机真实路径 → 通用路径（长串在前，兜底在后）
+    (re.escape(_NAS_APP + "/Hvaccrm"), "/volume1/docker/hvaccrm"),
+    (re.escape(_NAS_APP + "/HVAccRM"), "/volume1/docker/hvaccrm"),
+    (re.escape(_NAS_APP + "/hvaccrm"), "/volume1/docker/hvaccrm"),
+    (re.escape(_OCTOP_SITE), "/opt/octop/site-packages"),
+    (re.escape(_VOL + "/@appcenter"), "/opt"),
+    (re.escape(_NAS_ROOT), "/volume1/docker"),
 ]
 
 SCAN = re.compile("|".join(p for p, _ in SUBS))

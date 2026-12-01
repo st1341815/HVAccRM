@@ -1,7 +1,7 @@
 #!/bin/sh
 # 部署后自验证 + 自清理（用完即删）
 # 沙箱连不上 NAS 的映射端口，所以把校验结果编码进文件名，外部用 file ls 读回。
-S=/vol1/1000/Docker/Hvaccrm
+S=/volume1/docker/hvaccrm
 apk add --no-cache docker-cli >/dev/null 2>&1
 
 FB=$(docker exec hvaccrm grep -c -- '--field-bg' /app/app/static/app.css 2>/dev/null)

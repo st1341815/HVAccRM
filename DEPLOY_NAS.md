@@ -85,16 +85,16 @@ git tag vX.Y.Z && git push origin vX.Y.Z      # 这一步触发 .github/workflow
 #    绿色后 Docker Hub 上出现 13uncle/hvaccrm:X.Y.Z 与 :latest
 
 # 3) NAS 侧拉取并切换（脚本已固化：scripts/nas_pull_deploy.sh）
-trim-cli --profile home --allow-insecure-http file upload /vol1/1000/Docker/Hvaccrm \
+trim-cli --profile home --allow-insecure-http file upload /volume1/docker/hvaccrm \
   ./scripts/nas_pull_deploy.sh --overwrite replace --yes
 trim-cli --profile home --allow-insecure-http docker container create \
   --image alpine:3.20 --name crm-pull \
   --mount /var/run/docker.sock:/var/run/docker.sock:rw \
-  --mount /vol1/1000:/vol1/1000:rw \
-  --cmd sh --cmd /vol1/1000/Docker/Hvaccrm/nas_pull_deploy.sh --cmd X.Y.Z --start --yes
+  --mount /volume1/docker:/volume1/docker:rw \
+  --cmd sh --cmd /volume1/docker/hvaccrm/nas_pull_deploy.sh --cmd X.Y.Z --start --yes
 
 # 4) 读回结果（文件名即数据，沙箱连不上映射端口也能看）
-trim-cli --profile home --allow-insecure-http file ls /vol1/1000/Docker/Hvaccrm | grep -E 'pullmark_|health_'
+trim-cli --profile home --allow-insecure-http file ls /volume1/docker/hvaccrm | grep -E 'pullmark_|health_'
 # 期望：health_statusokdbtrueversionX.Y.Z.txt（pullmark_* 出现即失败，文件名里带原因）
 ```
 
@@ -144,14 +144,14 @@ trim-cli --profile home --allow-insecure-http docker container create \
 **始终不成功**（`image ls` 里永远不出现），而同一时间 `alpine:3.20`、`python:3.12-slim` 都能拉成功
 —— 不是网络问题，是 fnOS 对这几个 tag 的拉取有问题。
 
-兜底方案（已落地为 `scripts/alpine_build.sh`，上传到 `/vol1/1000/Docker/Hvaccrm/` 后执行）：
+兜底方案（已落地为 `scripts/alpine_build.sh`，上传到 `/volume1/docker/hvaccrm/` 后执行）：
 
 ```bash
 trim-cli --profile home --allow-insecure-http docker container create \
   --image alpine:3.20 --name crm-build-alpine \
   --mount /var/run/docker.sock:/var/run/docker.sock:rw \
-  --mount /vol1/1000:/vol1/1000:rw \
-  --cmd sh --cmd /vol1/1000/Docker/Hvaccrm/alpine_build.sh --start --yes
+  --mount /volume1/docker:/volume1/docker:rw \
+  --cmd sh --cmd /volume1/docker/hvaccrm/alpine_build.sh --start --yes
 ```
 
 脚本做的事：把 `/etc/apk/repositories` 换成清华源 → `apk add docker-cli docker-cli-compose docker-cli-buildx`

@@ -2,7 +2,7 @@
 # HVAccRM 无网同步部署（部署辅助脚本，用完即删）
 # 场景：基础镜像 python:3.12-slim 被清理、Docker Hub 拉不动，无法 compose build。
 #       本次只改静态资源 / 模板 / 版本号，无依赖变化 → 直接 cp 进容器，验证后 commit 固化。
-S=/vol1/1000/Docker/Hvaccrm
+S=/volume1/docker/hvaccrm
 exec > $S/sync_result.log 2>&1
 apk add --no-cache docker-cli >/dev/null 2>&1
 

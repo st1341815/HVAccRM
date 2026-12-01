@@ -4,7 +4,7 @@
 #       而构建必须有个带 docker CLI 的容器挂宿主 docker.sock。
 # 不改任何业务逻辑，只为完成这一次 build；用完即删。
 set -x
-DIR=/vol1/1000/Docker/Hvaccrm
+DIR=/volume1/docker/hvaccrm
 LOG=$DIR/alpine_build.log
 exec > "$LOG" 2>&1
 rm -f "$DIR"/marker_*.txt "$DIR"/health_*.txt
