@@ -17,8 +17,8 @@ SDK="${ANDROID_SDK:-/opt/android-sdk}"
 BT="$SDK/bt/android-14"                 # build-tools 34 解压后内部目录名是 android-14
 PLATFORM="$SDK/platforms/android-35/android.jar"
 
-VERSION_NAME="0.2.1"
-VERSION_CODE="8"
+VERSION_NAME="0.2.2"
+VERSION_CODE="9"
 APP_ID="cn.ii2.hvaccrm"
 OUT="build"
 DIST="dist"
@@ -111,7 +111,10 @@ else
   APK="$DIST/hvaccrm-mobile-$VERSION_NAME-debug.apk"
 fi
 
-"$BT/apksigner" verify --print-certs "$APK" | head -5
+# ⚠️ 别写成 `apksigner verify ... | head -5`：head 提前关管道会让 apksigner 吃 SIGPIPE，
+# 在 set -o pipefail 下脚本直接退出——后面的「版本号自检」永远跑不到，等于闸门形同虚设。
+"$BT/apksigner" verify --print-certs "$APK" > "$OUT/certs.txt" 2>&1 || true
+head -5 "$OUT/certs.txt"
 
 # 版本号自检：aapt2 的 --version-* 可能被 manifest 硬编码压制，静默打出旧版本号。
 # 这种错只有装上手机才会暴露（文件名骗得过所有人，包内还是老值），所以打包后必须拦一道。

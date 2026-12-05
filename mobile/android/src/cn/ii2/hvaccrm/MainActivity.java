@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
     private int insetsRight = 0;
     private int insetsBottom = 0;
     private boolean fabPlaced = false;
+    private boolean fabUserMoved = false;
     /** 404 提示节流，避免每个子资源都弹一次。 */
     private long gateHintAt = 0;
 
@@ -424,8 +425,8 @@ public class MainActivity extends Activity {
         fab.setAlpha(0.85f);
         fab.setElevation(dp(6));
         FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(44), dp(44));
-        flp.gravity = Gravity.TOP | Gravity.START;
-        flp.leftMargin = dp(8);
+        flp.gravity = Gravity.TOP | Gravity.START;   // 保持 START：拖动逻辑按 leftMargin 算，换 END 后 leftMargin 会被忽略
+        flp.leftMargin = fabRightMargin();           // 不给 width 就先用屏幕宽度估个「贴右」的位置
         flp.topMargin = dp(120);
         root.addView(fab, flp);
         setupFab();
@@ -465,13 +466,23 @@ public class MainActivity extends Activity {
             loading.setPadding(l, t, r, b);
         }
 
-        if (fab != null && !fabPlaced) {
-            // 只摆一次；之后位置归用户拖动
+        if (fab != null && !fabUserMoved) {
+            // 没拖过就一直跟着 inset 走（inset 回调常常晚于建球，早摆一次会被状态栏/手势条压住）；
+            // 用户一旦拖动过，位置就归他，别再抢
             FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) fab.getLayoutParams();
             p.topMargin = t + dp(56);
+            p.leftMargin = fabRightMargin();
             fab.setLayoutParams(p);
             fabPlaced = true;
         }
+    }
+
+    /** 悬浮球初始 leftMargin：贴右边 8dp，扣掉右侧安全区（手势条/挖孔）。 */
+    private int fabRightMargin() {
+        int parentW = root.getWidth();
+        if (parentW <= 0) parentW = getResources().getDisplayMetrics().widthPixels;
+        int left = parentW - insetsRight - dp(44) - dp(8);
+        return Math.max(insetsLeft, left);
     }
 
     /** 悬浮球：可拖动，轻点弹菜单，静止 4 秒后变淡免得挡内容。 */
@@ -500,6 +511,7 @@ public class MainActivity extends Activity {
                         int dy = (int) (e.getRawY() - downRawY);
                         if (Math.abs(dx) > slop || Math.abs(dy) > slop) moved = true;
                         if (moved) {
+                            fabUserMoved = true;
                             View parent = (View) v.getParent();
                             int minL = insetsLeft, minT = insetsTop;
                             int maxL = Math.max(minL, parent.getWidth() - insetsRight - v.getWidth());
@@ -1025,7 +1037,7 @@ public class MainActivity extends Activity {
                         + "当前服务器：" + serverUrl + "\n"
                         + "认证方式：" + auth + "\n\n"
                         + "承载内核：" + System.getProperty("http.agent") + "\n\n"
-                        + "提示：长按/轻点左侧悬浮球可刷新页面或切换服务器。")
+                        + "提示：轻点右上角悬浮球（≡）可刷新页面或切换服务器，拖动可挪位置。")
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("改服务器", (d, w) -> openSettings())
                 .show();

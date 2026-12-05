@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.method.HideReturnsTransformationMethod;
+import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -37,6 +39,7 @@ public class SettingsActivity extends Activity {
     private EditText input;
     private EditText gateInput;
     private EditText keyInput;
+    private TextView keyToggle;
     private TextView hint;
     private Button testBtn;
     private Button keyBtn;
@@ -139,11 +142,25 @@ public class SettingsActivity extends Activity {
         box.addView(gateTip, lp(-1, -2, 0, 0, 0, dp(14)));
 
         // ---- API Key：把本机登记为可信设备（免短信，但不免账号密码）----
+        // 标题行右侧挂一个「显示/隐藏」开关：默认打码，防止截图/旁人扫一眼就把 Key 抄走
+        LinearLayout keyLabelRow = new LinearLayout(this);
+        keyLabelRow.setOrientation(LinearLayout.HORIZONTAL);
+        keyLabelRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView keyLabel = new TextView(this);
         keyLabel.setText("API Key（手机端专用）");
         keyLabel.setTextSize(14);
         keyLabel.setTextColor(FG);
-        box.addView(keyLabel, lp(-1, -2, 0, 0, 0, dp(4)));
+        keyLabelRow.addView(keyLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        keyToggle = new TextView(this);
+        keyToggle.setText("显示");
+        keyToggle.setTextSize(13);
+        keyToggle.setTextColor(0xFF8C7A66);
+        keyToggle.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        keyToggle.setPadding(dp(10), dp(6), 0, dp(6));
+        keyLabelRow.addView(keyToggle, new LinearLayout.LayoutParams(-2, -2));
+        box.addView(keyLabelRow, lp(-1, -2, 0, 0, 0, dp(4)));
 
         keyInput = new EditText(this);
         String k0 = Prefs.getApiKeyOrNull(this);
@@ -151,16 +168,33 @@ public class SettingsActivity extends Activity {
         keyInput.setTextSize(15);
         keyInput.setTextColor(FG);
         keyInput.setSingleLine(true);
-        keyInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        // 默认按密码显示（·······）：getTransformationMethod 才是真正决定「看起来是不是明文」的那一层，
+        // setInputType 只影响键盘布局与输入法联想，两者要一起设。
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyInput.setTransformationMethod(PasswordTransformationMethod.getInstance());
         keyInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
         keyInput.setHint("hvcrm_xxxxxxxxxxxx_……（可留空）");
         box.addView(keyInput, lp(-1, -2, 0, 0, 0, dp(4)));
+
+        keyToggle.setOnClickListener(v -> {
+            boolean masked = keyInput.getTransformationMethod() instanceof PasswordTransformationMethod;
+            if (masked) {
+                keyInput.setTransformationMethod(HideReturnsTransformationMethod.getInstance());
+                keyToggle.setText("隐藏");
+            } else {
+                keyInput.setTransformationMethod(PasswordTransformationMethod.getInstance());
+                keyToggle.setText("显示");
+            }
+            // 切换 transformationMethod 会重排文字，光标要手动挪回末尾，否则会跳到开头
+            keyInput.setSelection(keyInput.length());
+        });
 
         TextView keyTip = new TextView(this);
         keyTip.setText("在服务端后台「系统 → 移动端」为你的账号生成一枚 Key，粘到这里。\n"
                 + "· 填了 Key：这台手机被登记为可信设备，登录时**不再需要短信验证码**；\n"
                 + "· 但账号密码仍然要输 —— Key 只替你省一条短信，不替你登录；\n"
                 + "· 留空：走普通登录页（外网访问需密码 + 短信验证码）；\n"
+                + "· 输入框默认打码，点右上「显示」才看得到原文（防止截图/旁人扫一眼抄走）；\n"
                 + "· Key 丢了或泄露：让管理员在后台吊销，重新生成一枚即可。");
         keyTip.setTextSize(12);
         keyTip.setTextColor(MUTED);
