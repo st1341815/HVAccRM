@@ -111,13 +111,26 @@ def loads(token: str | None) -> dict[str, Any] | None:
     return data
 
 
-def make_session(user_id: int, session_version: int, must_change: bool = False) -> str:
+def make_session(
+    user_id: int,
+    session_version: int,
+    must_change: bool = False,
+    method: str = "pwd",
+) -> str:
+    """签发会话 Cookie。
+
+    `method` 记录「这枚会话是怎么来的」：
+      - `pwd`：浏览器账号密码（外网可能还叠加短信/TOTP）；
+      - `key`：手机 App 用 API Key 换取（短信不应再追加，否则 App 每次都要弹码）。
+    只写进签名载荷、不可被客户端伪造（HMAC 覆盖整个 payload）。
+    """
     s = get_settings()
     return dumps(
         {
             "uid": user_id,
             "sv": session_version,
             "mcp": 1 if must_change else 0,
+            "am": method,
             "exp": time.time() + s.session_max_age,
         }
     )

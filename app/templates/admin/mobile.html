@@ -1,0 +1,141 @@
+{% extends "layout.html" %}
+{% block title %}移动端 API Key{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>移动端 API Key</h1>
+  <nav class="tabs inline-tabs">
+    <a href="/admin">概览</a>
+    <a href="/admin/users">用户</a>
+    <a href="/admin/permissions">权限矩阵</a>
+    <a href="/admin/audit">审计日志</a>
+    <a href="/admin/stages">工序模板</a>
+    <a href="/admin/contract-templates">合同模板</a>
+    <a href="/admin/mobile" class="active">移动端</a>
+    <a href="/admin/backups">备份</a>
+  </nav>
+</div>
+
+{% if new_key %}
+<div class="card" style="border:2px solid #b8860b">
+  <h2 style="margin-top:0">这枚 Key 只显示这一次</h2>
+  <p class="muted small">复制下来，粘到手机 App 的「服务器地址 → API Key」里。关掉或刷新本页就再也看不到明文了——丢了只能重新生成。</p>
+  <p><code id="newKey" style="font-size:1.05rem; word-break:break-all; user-select:all">{{ new_key.plaintext }}</code></p>
+  <p><button type="button" class="ghost" onclick="copyKey()">复制</button> <span id="copyTip" class="muted small"></span></p>
+</div>
+<script>
+function copyKey() {
+  var el = document.getElementById('newKey');
+  var text = el ? el.textContent.trim() : '';
+  function done(ok) {
+    document.getElementById('copyTip').textContent = ok ? '已复制' : '复制失败，请长按手动选择';
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+  } else {
+    var r = document.createRange(); r.selectNodeContents(el);
+    var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    try { done(document.execCommand('copy')); } catch (e) { done(false); }
+  }
+}
+</script>
+{% endif %}
+
+<section class="card">
+  <h2 style="margin-top:0">签发新 Key</h2>
+  <p class="muted small">
+    手机 App 用它换会话 Cookie，<b>不再需要短信验证码</b>（短信仍保留给浏览器 + 外网这条路径）。
+    Key 的权限就是所选用户的权限，改角色/数据范围立刻生效；要收回就吊销。
+  </p>
+  <form method="post" action="/admin/mobile/new" class="filterbar">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="lab">绑定用户
+      <select name="user_id" required>
+        {% for u in users %}
+        <option value="{{ u.id }}" {{ 'disabled' if not u.is_active else '' }}>{{ u.name_with_account }}{{ '（已禁用）' if not u.is_active else '' }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="lab">设备备注
+      <input name="name" placeholder="如：13 的华为 / 售后手机 2" maxlength="60">
+    </label>
+    <label class="lab">有效期
+      <select name="days">
+        <option value="365" selected>1 年</option>
+        <option value="730">2 年</option>
+        <option value="90">90 天</option>
+        <option value="0">长期（不自动过期）</option>
+      </select>
+    </label>
+    <button>生成</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2 style="margin-top:0">已签发的 Key（{{ keys|length }}）</h2>
+  {% if not keys %}
+  <p class="muted">还没有签发过。手机 App 目前只能用账号密码 + 短信登录。</p>
+  {% else %}
+  <table class="tight">
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>绑定用户</th>
+        <th>设备备注</th>
+        <th>Key 前缀</th>
+        <th>状态</th>
+        <th>签发</th>
+        <th>最近使用</th>
+        <th>有效期至</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in keys %}
+      {% set k = item.row %}
+      <tr class="{{ 'row-muted' if item.status != 'active' else '' }}">
+        <td>{{ k.id }}</td>
+        <td><strong>{{ item.owner }}</strong></td>
+        <td>{{ k.name }}</td>
+        <td class="muted nowrap">{{ k.key_prefix }}…</td>
+        <td>
+          {% if item.status == 'active' %}<span class="badge ok">{{ status_labels[item.status] }}</span>
+          {% elif item.status == 'revoked' %}<span class="badge warn">{{ status_labels[item.status] }}</span>
+          {% else %}<span class="badge">{{ status_labels[item.status] }}</span>{% endif %}
+        </td>
+        <td class="muted nowrap">{{ k.created_at | short_dt }}</td>
+        <td class="muted nowrap">
+          {% if k.last_used_at %}{{ k.last_used_at | short_dt }}{% if k.last_ip %}<span class="muted small">（{{ k.last_ip }}）</span>{% endif %}
+          {% else %}<span class="muted small">未使用</span>{% endif %}
+        </td>
+        <td class="muted nowrap">{{ k.expires_at | short_dt if k.expires_at else '长期' }}</td>
+        <td class="nowrap">
+          <div style="display:flex; gap:.4rem; align-items:center">
+            {% if item.status != 'revoked' %}
+            <form method="post" action="/admin/mobile/{{ k.id }}/revoke" class="inline" onsubmit="return confirm('吊销后，用这枚 Key 的手机下次换会话会被拒绝，需要重新绑定。继续？');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="ghost danger">吊销</button>
+            </form>
+            {% endif %}
+            <form method="post" action="/admin/mobile/{{ k.id }}/delete" class="inline" onsubmit="return confirm('删除这条 Key 记录？不可恢复。');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="ghost">删除</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 style="margin-top:0">它和短信验证的关系</h2>
+  <ul class="muted small" style="line-height:1.8; margin:0; padding-left:1.2rem">
+    <li><b>App + API Key</b>：换到会话 Cookie，浏览全程不弹短信；Cookie 过期（默认 12 小时）App 自动再换一次，用户无感。</li>
+    <li><b>浏览器 + 外网</b>：仍是「账号密码（+ TOTP）+ 短信验证码」，一行没改。</li>
+    <li><b>浏览器 + 内网</b>：本来就免短信，行为不变。</li>
+    <li>Key 泄露的处理方式：这里点「吊销」即刻失效，不用改任何人的密码。</li>
+  </ul>
+</section>
+{% endblock %}

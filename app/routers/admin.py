@@ -25,6 +25,7 @@ from ..models import (
     AuditLog,
     ContractTemplate,
     Customer,
+    MobileKey,
     Photo,
     StageTemplate,
     Task,
@@ -49,6 +50,7 @@ from ..scheduler import reload_backup_jobs
 from ..security import generate_totp_secret, hash_password, password_problem
 from ..services import backup as backup_svc
 from ..services import contract_docs as doc_svc
+from ..services import mobile_key as mk_svc
 from ..services import photos as photo_svc
 from ..services import search as search_svc
 from ..services import settings as settings_svc
@@ -999,6 +1001,93 @@ def save_wx_settings(
         else "小程序同步已关闭：不再推送新变更，云端已有数据保持不变"
     )
     return redirect("/admin#wx", message)
+
+
+# ------------------------------------------------- 移动端 API Key（v1.19.0）
+@router.get("/mobile")
+def mobile_page(
+    request: Request,
+    show: str = "",
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+):
+    """移动端 API Key 管理：签发、列表、吊销。
+
+    `show` 是一次性令牌 → 明文只在刚生成的那一次展示。为什么不用 flash cookie：
+    flash 存在 Cookie 里会随每个请求回传到服务端，等于把「长期凭证」放在了一个
+    用户可见、可截获的通道上；改用进程内一次性令牌，明文只出现一次响应体里。
+    """
+    keys = mk_svc.list_keys(db)
+    users = list(db.scalars(select(User).order_by(User.id)).all())
+    names = {u.id: u.name_with_account for u in users}
+    return render(
+        request,
+        "admin/mobile.html",
+        keys=[{"row": k, "status": mk_svc.status_of(k), "owner": names.get(k.user_id, f"#{k.user_id}")} for k in keys],
+        users=users,
+        status_labels=mk_svc.STATUS_LABELS,
+        new_key=mk_svc.take_new_key(show) if show else None,
+        key_tag=mk_svc.KEY_TAG,
+    )
+
+
+@router.post("/mobile/new")
+def mobile_key_new(
+    request: Request,
+    user_id: int = Form(...),
+    name: str = Form(""),
+    days: int = Form(365),
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+):
+    target = db.get(User, int(user_id))
+    if target is None:
+        return redirect("/admin/mobile", "用户不存在", level="err")
+    if not target.is_active:
+        return redirect("/admin/mobile", f"{target.display_name} 已被禁用，不能签发 API Key", level="err")
+    plain, row = mk_svc.create(db, target, name=name, days=days, created_by=user.id)
+    log_action(
+        db, user, "mobile_key_create", "mobile_keys", row.id,
+        new={"user_id": target.id, "username": target.username, "name": row.name, "days": days},
+        ip=client_ip(request), commit=True,
+    )
+    token = mk_svc.stash_new_key(plain)
+    return redirect(f"/admin/mobile?show={token}", f"已为 {target.display_name} 生成 API Key（明文只显示这一次）")
+
+
+@router.post("/mobile/{key_id}/revoke")
+def mobile_key_revoke(
+    request: Request,
+    key_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+):
+    row = db.get(MobileKey, key_id)
+    if row is None:
+        return redirect("/admin/mobile", "API Key 不存在", level="err")
+    if row.revoked_at:
+        return redirect("/admin/mobile", "该 Key 已经是吊销状态")
+    mk_svc.revoke(db, row, actor_id=user.id)
+    log_action(db, user, "mobile_key_revoke", "mobile_keys", row.id,
+               new={"prefix": row.key_prefix}, ip=client_ip(request), commit=True)
+    return redirect("/admin/mobile", "已吊销。用这枚 Key 的手机下次换会话时会被拒绝。")
+
+
+@router.post("/mobile/{key_id}/delete")
+def mobile_key_delete(
+    request: Request,
+    key_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require("admin:setting")),
+):
+    row = db.get(MobileKey, key_id)
+    if row is None:
+        return redirect("/admin/mobile", "API Key 不存在", level="err")
+    prefix = row.key_prefix
+    mk_svc.delete(db, row)
+    log_action(db, user, "mobile_key_delete", "mobile_keys", key_id,
+               old={"prefix": prefix}, ip=client_ip(request), commit=True)
+    return redirect("/admin/mobile", "已删除该 API Key 记录")
 
 
 @router.get("/permissions")

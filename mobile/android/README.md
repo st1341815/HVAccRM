@@ -1,6 +1,9 @@
 # HVAccRM 移动端（Android）
 
-HVAccRM 的安卓客户端，测试版 **v0.1.5**。纯 WebView 壳 + 原生能力增强，**零 AndroidX / 零 Gradle / 零 npm 依赖**，一个 `./build.sh` 出 APK。
+HVAccRM 的安卓客户端，测试版 **v0.2.0**。纯 WebView 壳 + 原生能力增强，**零 AndroidX / 零 Gradle / 零 npm 依赖**，一个 `./build.sh` 出 APK。
+
+> v0.2.0 起支持 **API Key 认证**：在设置页填一枚服务端生成的 Key，App 会用它自动换会话 Cookie，
+> 手机上**不再出现短信验证码**（详见第六节）。
 
 ---
 
@@ -25,7 +28,7 @@ HVAccRM 的安卓客户端，测试版 **v0.1.5**。纯 WebView 壳 + 原生能�
 ```
 mobile/android/
 ├── AndroidManifest.xml          # 权限（只要 INTERNET）、<queries>（相机可见性）、provider
-├── build.sh                     # 构建脚本：aapt2 → javac → d8 → zipalign → apksigner
+├── build.sh                     # 构建脚本：aapt2 → javac → d8 → zipalign → apksigner（当前 0.2.0 / code 7）
 ├── .gitignore                   # build/ dist/ *.keystore
 ├── res/
 │   ├── values/{strings,colors,styles}.xml
@@ -38,7 +41,7 @@ mobile/android/
     ├── SettingsActivity.java    # 服务器地址 + 现场「测试连接」
     ├── SimpleFileProvider.java  # 最小 ContentProvider，给系统相机写照片用
     ├── EdgeToEdge.java          # 系统栏 inset 适配（Android 15 强制 edge-to-edge 的兜底）
-    └── Prefs.java               # 服务器地址持久化
+    └── Prefs.java               # 服务器地址 / 安全入口 / API Key 持久化
 ```
 
 ---
@@ -123,7 +126,41 @@ adb install -r dist/hvaccrm-mobile-0.1.0-debug.apk
 
 ---
 
-## 六、已知限制（测试版）
+## 六、API Key 认证（手机端免短信）
+
+服务端为手机端单独提供了一套 **API Key → 会话 Cookie** 的认证通道。规则只有一句：
+**有 API Key 就不需要短信验证码，仅限手机端 App。**
+
+### 怎么用
+
+1. 服务端后台 →「系统 → **移动端**」→ 为你的账号生成一枚 Key（可选有效期：永久 / 90 天 / 365 天 / 730 天）；
+   明文**只显示这一次**，复制走。
+2. App →「悬浮球 → 服务器地址」→ 填到 **API Key（手机端专用）**，可先点「验证 Key」确认服务端认这枚 Key，再保存。
+3. 之后每次启动 App 都会自动换登录态；会话听过期也不用管 —— 不会再弹短信。
+
+### 为什么是「换 Cookie」而不是「每个请求带 header」
+
+App 是 WebView 壳，页面全是服务端渲染的，WebView 没法给所有子资源请求统一加 header。
+所以 Key 只用在一个入口：`POST /api/mobile/session`（header `X-API-Key`）→ 换回一枚普通会话 Cookie
+（服务端在会话里标记 `am=key`），之后浏览行为与浏览器完全一致，**服务端 30 个业务页面零改动**。
+
+### 会话过期会怎样
+
+服务端会把请求 303 到 `/login?next=…`。App 在 `onPageStarted` 里识别这个跳转，
+就地重换 Cookie 再跳回 `next`，用户全程看不到登录页。连续 3 次重登仍被踢回则停止重试并弹窗说明原因。
+
+### 安全边界
+
+- Key 存在 App 的 SharedPreferences 里，界面上只回显 `hvcrm_前缀…`；
+- Key 不会拼进任何 URL（只走 header），不落访问日志；
+- 权限始终等于绑定账号的**实时**权限（改角色/禁用账号，Key 立刻跟着变）；
+- 泄露/换手机：让管理员在「系统 → 移动端」吊销，重新生成一枚；
+- **安全入口（门牌）没有**给 `/api/mobile` 开白名单 —— App 用同一套 `GET /s/<入口>` 过门牌，
+  保住「公网看不到这套系统」的性质。
+
+---
+
+## 七、已知限制（测试版）
 
 - 没有底部 Tab 导航，仍是服务端的侧栏抽屉；单手高频操作不如原生 App 顺手。
 - 不支持离线录入（断网只能看兜底页）。
@@ -133,14 +170,14 @@ adb install -r dist/hvaccrm-mobile-0.1.0-debug.apk
 
 ---
 
-## 七、版本记录
+## 八、版本记录
+
+> 服务端版本对应关系：App 0.2.0 需要服务端 **v1.19.0+**（`/api/mobile/session` 从 v1.19.0 起提供）。
 
 | 版本 | 日期 | 内容 |
 |---|---|---|
+| 0.2.0 | 2026-12-05 | **API Key 认证**：设置页新增 Key 输入与「验证 Key」；冷启动先用 Key 换会话 Cookie 再进首页；`/login` 跳转自动重登（含 3 次上限防死循环）；悬浮球新增「API Key（已绑定/未绑定）」；UA 追加 `HVAccRM-App/x.y.z` 便于服务端区分。手机端彻底不再出现短信验证码 |
 | 0.1.3 | 2026-11-21 | 脱敏：界面里的示例地址、占位符、安全入口示例全部换成 IANA 保留的 `example.com` 与 `192.168.1.100`，真实域名/内网 IP/入口串不再进 APK；关于页版本号改为读 APK 元数据 |
 | 0.1.2 | 2026-11-21 | 支持服务端「安全入口」：设置页新增入口串输入（也可从 `…/s/xxx` 自动拆解），启动自动过门牌换 30 天 Cookie，测试连接同步走门牌；入口串错误时明确提示，主文档 404 自动弹窗引导 |
-| 0.1.1 | 2026-11-21 | 修 Android 15 全屏/edge-to-edge 下状态栏遮挡主导航：新增 `EdgeToEdge` inset 适配（含 IME）、WebView 改 margin 让位、根布局深色配白图标、设置页改深色系统图标。API 34 无回归 |
-| 0.1.0 | 2026-11-21 | 首个测试版：WebView 壳 + 原生拍照/选图上传 + 服务器地址配置与测试连接 + 返回键/下载/外链/离线兜底 + 悬浮球菜单 |
-：设置页新增入口串输入（也可从 `…/s/xxx` 自动拆解），启动自动过门牌换 30 天 Cookie，测试连接同步走门牌；入口串错误时明确提示，主文档 404 自动弹窗引导 |
 | 0.1.1 | 2026-11-21 | 修 Android 15 全屏/edge-to-edge 下状态栏遮挡主导航：新增 `EdgeToEdge` inset 适配（含 IME）、WebView 改 margin 让位、根布局深色配白图标、设置页改深色系统图标。API 34 无回归 |
 | 0.1.0 | 2026-11-21 | 首个测试版：WebView 壳 + 原生拍照/选图上传 + 服务器地址配置与测试连接 + 返回键/下载/外链/离线兜底 + 悬浮球菜单 |

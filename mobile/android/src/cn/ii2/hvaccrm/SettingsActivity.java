@@ -36,8 +36,10 @@ public class SettingsActivity extends Activity {
 
     private EditText input;
     private EditText gateInput;
+    private EditText keyInput;
     private TextView hint;
     private Button testBtn;
+    private Button keyBtn;
     private Button saveBtn;
 
     @Override
@@ -134,7 +136,40 @@ public class SettingsActivity extends Activity {
         gateTip.setTextSize(12);
         gateTip.setTextColor(MUTED);
         gateTip.setLineSpacing(dp(2), 1f);
-        box.addView(gateTip, lp(-1, -2, 0, 0, 0, dp(10)));
+        box.addView(gateTip, lp(-1, -2, 0, 0, 0, dp(14)));
+
+        // ---- API Key：App 的认证方式（替代账号密码 + 短信验证码）----
+        TextView keyLabel = new TextView(this);
+        keyLabel.setText("API Key（手机端专用）");
+        keyLabel.setTextSize(14);
+        keyLabel.setTextColor(FG);
+        box.addView(keyLabel, lp(-1, -2, 0, 0, 0, dp(4)));
+
+        keyInput = new EditText(this);
+        String k0 = Prefs.getApiKeyOrNull(this);
+        keyInput.setText(k0 == null ? "" : k0);
+        keyInput.setTextSize(15);
+        keyInput.setTextColor(FG);
+        keyInput.setSingleLine(true);
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        keyInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        keyInput.setHint("hvcrm_xxxxxxxxxxxx_……（可留空）");
+        box.addView(keyInput, lp(-1, -2, 0, 0, 0, dp(4)));
+
+        TextView keyTip = new TextView(this);
+        keyTip.setText("在服务端后台「系统 → 移动端」为你的账号生成一枚 Key，粘到这里。\n"
+                + "· 填了 Key：App 每次启动自动换登录态，**不会再要短信验证码**；\n"
+                + "· 留空：走普通登录页（外网访问仍需密码 + 短信验证码）；\n"
+                + "· Key 丢了或泄露：让管理员在后台吊销，重新生成一枚即可。");
+        keyTip.setTextSize(12);
+        keyTip.setTextColor(MUTED);
+        keyTip.setLineSpacing(dp(2), 1f);
+        box.addView(keyTip, lp(-1, -2, 0, 0, 0, dp(10)));
+
+        keyBtn = new Button(this);
+        keyBtn.setText("验证 Key");
+        keyBtn.setOnClickListener(v -> testApiKey());
+        box.addView(keyBtn, lp(-1, dp(44), 0, 0, 0, dp(8)));
 
         hint = new TextView(this);
         hint.setTextSize(13);
@@ -202,8 +237,112 @@ public class SettingsActivity extends Activity {
         }
         Prefs.setServer(this, url);
         Prefs.setGate(this, gate);
+        // 空 → 清除（回到普通登录页）；非空 → App 启动时用它换登录态
+        Prefs.setApiKey(this, keyInput.getText().toString());
+        String k = Prefs.getApiKeyOrNull(this);
+        Toast.makeText(this, k == null ? "已保存（未绑定 API Key）" : "已保存，API Key " + Prefs.maskKey(k),
+                Toast.LENGTH_SHORT).show();
         setResult(RESULT_OK, new Intent().putExtra(EXTRA_CURRENT, url));
         finish();
+    }
+
+    /**
+     * 验证 API Key：直接打 `/api/mobile/session`，把服务端原话显示出来。
+     *
+     * 真机联调里「Key 填错了」和「门牌没过」在 App 上都表现为「进不去」，
+     * 这个按钮把两者分开：404 = 门牌/路由问题，401 = Key 本身不对。
+     */
+    private void testApiKey() {
+        final String[] parts = Prefs.splitGate(input.getText().toString());
+        final String url = parts[0];
+        final String gate = parts[1] != null ? parts[1] : Prefs.cleanGate(gateInput.getText().toString());
+        final String key = Prefs.cleanKey(keyInput.getText().toString());
+        if (key == null) {
+            hint.setTextColor(0xFFC62828);
+            hint.setText("这一格没填 Key。要走普通登录（外网需短信验证码）就把它留空直接保存。");
+            return;
+        }
+        keyBtn.setEnabled(false);
+        keyBtn.setText("验证中…");
+        hint.setTextColor(MUTED);
+        hint.setText("正在用这枚 Key 换登录态…");
+
+        new Thread(() -> {
+            final String[] msg = new String[2];
+            HttpURLConnection conn = null;
+            try {
+                String gateCookie = fetchGateCookie(url, gate);
+                conn = (HttpURLConnection) new URL(url + "/api/mobile/session").openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(10000);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("X-API-Key", key);
+                if (gateCookie != null) conn.setRequestProperty("Cookie", gateCookie);
+                byte[] body = "{}".getBytes("UTF-8");
+                conn.setFixedLengthStreamingMode(body.length);
+                java.io.OutputStream os = conn.getOutputStream();
+                os.write(body);
+                os.close();
+
+                int code = conn.getResponseCode();
+                String text;
+                try {
+                    text = readSnippet(conn.getInputStream(), 400);
+                } catch (Exception ex) {
+                    text = readSnippet(conn.getErrorStream(), 400);
+                }
+                if (code == 200) {
+                    msg[0] = "✓ Key 有效，服务端已认可\n" + text + "\n（之后 App 不会再要短信验证码）";
+                    msg[1] = "ok";
+                } else if (code == 404) {
+                    msg[0] = "✗ 服务端回 404\n"
+                            + "两种可能：① 开了安全入口但入口串没填/填错（先点「测试连接」过门牌）；"
+                            + "② 服务端版本太旧，还没有 /api/mobile/session 这个接口。";
+                    msg[1] = "fail";
+                } else if (code == 401 || code == 403) {
+                    msg[0] = "✗ Key 无效或已失效（HTTP " + code + "）\n" + text;
+                    msg[1] = "fail";
+                } else {
+                    msg[0] = "✗ 服务端返回 HTTP " + code + "\n" + text;
+                    msg[1] = "fail";
+                }
+            } catch (Exception e) {
+                msg[0] = "✗ 连不上：" + e.getClass().getSimpleName()
+                        + (e.getMessage() != null ? "\n" + e.getMessage() : "");
+                msg[1] = "fail";
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            runOnUiThread(() -> {
+                keyBtn.setEnabled(true);
+                keyBtn.setText("验证 Key");
+                hint.setText(msg[0]);
+                hint.setTextColor("ok".equals(msg[1]) ? 0xFF2E7D32 : 0xFFC62828);
+            });
+        }).start();
+    }
+
+    /** 服务端开了安全入口时，先 GET /s/&lt;入口&gt; 换一枚 crm_gate Cookie（内网不需要）。 */
+    private String fetchGateCookie(String url, String gate) {
+        if (gate == null || Prefs.isPrivateHost(url)) return null;
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url + "/s/" + gate).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setInstanceFollowRedirects(false);
+            if (c.getResponseCode() == 404) return null;  // 入口串不对：让调用方自己解释 404
+            String sc = c.getHeaderField("Set-Cookie");
+            if (sc != null && sc.contains("crm_gate=")) return sc.split(";")[0].trim();
+            return null;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     private void testConnection() {

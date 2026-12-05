@@ -27,6 +27,7 @@ from .routers import (
     costs,
     customers,
     dashboard,
+    mobile,
     payments,
     photos,
     projects,
@@ -41,7 +42,8 @@ from .templating import flash_cookie_name, render, set_request_secure
 log = logging.getLogger("crm.main")
 settings = get_settings()
 
-_BASE_EXEMPT = ("/static", "/login", "/logout", "/health", "/favicon.ico", "/manifest.webmanifest", "/service-worker.js", "/offline.html", "/cases/share", "/robots.txt")
+_BASE_EXEMPT = ("/static", "/login", "/logout", "/health", "/favicon.ico", "/manifest.webmanifest", "/service-worker.js", "/offline.html", "/cases/share", "/robots.txt",
+                "/api/mobile")
 # API 文档默认只在显式开启时暴露（公开仓库 + 公网实例不该让任何人拉到完整接口清单）
 _DOCS_EXEMPT = ("/api/docs", "/api/openapi.json", "/redoc") if settings.api_docs else ()
 EXEMPT_PREFIXES = _BASE_EXEMPT + _DOCS_EXEMPT
@@ -217,6 +219,7 @@ async def auth_middleware(request: Request, call_next):
     if decision.response is not None:
         return _apply_security_headers(decision.response, secure=secure, path=path)
     request.state.user = None
+    request.state.auth_method = "pwd"  # 默认按「账号密码会话」处理，load_user 会改写
     if not _is_exempt(path):
         with session_scope() as db:
             user = load_user(request, db)
@@ -250,6 +253,7 @@ app.include_router(cases.router)
 app.include_router(photos.router)
 app.include_router(reports.router)
 app.include_router(wxmp.router)
+app.include_router(mobile.router)
 app.include_router(admin.router)
 
 

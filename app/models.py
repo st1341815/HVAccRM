@@ -644,6 +644,41 @@ class SmsCode(Base):
     created_at = Column(String, nullable=False, default=now_iso)
 
 
+# ------------------------------------------------------- 移动端 API Key
+class MobileKey(Base):
+    """手机 App 的长期 API Key（换会话 Cookie 用）。
+
+    为什么需要它：App 是 WebView 壳，登录态就是一枚 Cookie。外网 Cookie 一过期，
+    用户就得重新「账号密码 + 短信验证码」——App 场景下这个体验基本无法接受。
+    改成「App 拿一枚长期 Key 换会话 Cookie」后，Key 有效就永远能自愈登录；
+    短信只留给浏览器场景。
+
+    安全口径（与 sms_codes 一致）：
+    - 明文只在生成时显示一次，库里只存 HMAC-SHA256(APP_SECRET_KEY, 明文)；
+    - `key_prefix` 单独一列并建唯一索引：定位候选行用它，避免全表扫 + 全表比较；
+    - 可吊销、可设过期，吊销即时生效（每次换 Cookie 都查库，不做进程缓存）；
+    - Key 不携带权限：它的权限 = 绑定用户的实时权限（角色/数据范围改了就跟着变）；
+    - 用户被禁用、被重置密码（session_version +1）都不影响 Key 本身——Key 是独立的
+      「设备凭证」，要收回就显式吊销（审计里能看清是谁收的）。
+    """
+
+    __tablename__ = "mobile_keys"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String, nullable=False, default="移动端")  # 设备备注，如「13 的 iPhone」
+    key_prefix = Column(String, nullable=False, unique=True)  # hvcrm_xxxxxxxxxxxx
+    key_hash = Column(String, nullable=False)                 # HMAC-SHA256 十六进制
+    created_by = Column(Integer)                              # 仅记录，不建外键
+    created_at = Column(String, nullable=False, default=now_iso)
+    last_used_at = Column(String)
+    last_ip = Column(String)
+    last_ua = Column(String)
+    expires_at = Column(String)                               # 空 = 长期有效
+    revoked_at = Column(String)
+    revoked_by = Column(Integer)
+
+
 # ------------------------------------------------------------ 电子合同模板
 class ContractTemplate(Base):
     """电子合同正文模板（带 `{{占位符}}`），后台维护、打印时填数据。

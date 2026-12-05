@@ -108,6 +108,8 @@ def load_user(request: Request, db: Session) -> User | None:
     if int(data.get("sv", 0)) != int(user.session_version or 1):
         return None  # 权限/状态变更后强制重新登录
     request.state.session_data = data
+    # 会话来源（pwd / key）。手机 App 用 API Key 换来的会话不再触发短信验证。
+    request.state.auth_method = str(data.get("am") or "pwd")
     return user
 
 
@@ -123,9 +125,11 @@ def fresh_user(db: Session, user: User) -> User:
     return db.get(User, user.id) or user
 
 
-def set_session_cookie(response, user: User) -> None:
+def set_session_cookie(response, user: User, method: str = "pwd") -> None:
     s = get_settings()
-    token = make_session(user.id, int(user.session_version or 1), bool(user.must_change_password))
+    token = make_session(
+        user.id, int(user.session_version or 1), bool(user.must_change_password), method=method
+    )
     response.set_cookie(
         s.session_cookie,
         token,
@@ -144,8 +148,12 @@ def clear_session_cookie(response) -> None:
 def _sms_required(request: Request, db: Session) -> bool:
     """短信验证是否适用本次请求：总开关开启 + 请求判定为外网。
 
+    例外：会话本身就是用**手机端 API Key** 换来的（`am=key`）时一律不再要短信——
+    Key 已经是「设备级凭证」，它证明的东西不比一条短信少，再叠加就是纯粹的摩擦。
     判定逻辑见 app/net.py（IP 优先 / Host 兜底 / fail-safe）。
     """
+    if str(getattr(request.state, "auth_method", "") or "") == "key":
+        return False
     cfg = settings_svc.get_sms_config(db)
     return cfg["enabled"] and net.is_external(request, cfg["external_domains"])
 

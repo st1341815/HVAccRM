@@ -50,6 +50,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Locale;
 
 /**
@@ -76,6 +80,14 @@ public class MainActivity extends Activity {
     private String serverUrl;
     /** 安全入口字符串（服务端「系统 → 安全入口」），空 = 服务端没开门牌。 */
     private String gateEntry;
+    /** 手机端 API Key（服务端「系统 → 移动端」生成）。有它就永不需要短信验证码。 */
+    private String apiKey;
+    /** 上一次自动重换会话的时间戳（节流：服务端连续 401 时不要连环打）。 */
+    private long lastReloginAt = 0;
+    /** 「Key 失效」弹窗只弹一次，别每次页面加载都来一遍。 */
+    private boolean keyWarned = false;
+    /** 连续自动重登次数：用来兜住「Key 换到了 Cookie 但服务端不认」这种死循环。 */
+    private int reloginTries = 0;
     private long lastBackPressedAt = 0;
 
     /** 系统栏 inset（px）：Android 15 强制 edge-to-edge，内容必须自己让位。 */
@@ -115,6 +127,7 @@ public class MainActivity extends Activity {
 
         // Prefs 只是两次 SharedPreferences 读，很快 —— 提前取出来，加载层才好显示「连的是哪儿」。
         gateEntry = Prefs.getGateOrNull(this);
+        apiKey = Prefs.getApiKeyOrNull(this);
         String saved = Prefs.getServerOrNull(this);
         serverUrl = (saved == null) ? Prefs.DEFAULT_SERVER : saved;
         final boolean firstRun = (saved == null);
@@ -150,7 +163,7 @@ public class MainActivity extends Activity {
             hideLoading();
             openSettings();
         } else {
-            loadHome();
+            startWithSession();
         }
         cleanOldCameraFiles();
     }
@@ -522,6 +535,7 @@ public class MainActivity extends Activity {
         menu.getMenu().add(0, 2, 1, "服务器地址");
         menu.getMenu().add(0, 3, 2, "清除网页缓存");
         menu.getMenu().add(0, 4, 3, "关于");
+        menu.getMenu().add(0, 5, 4, (apiKey == null || apiKey.isEmpty()) ? "API Key（未绑定）" : "API Key（已绑定）");
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1:
@@ -536,10 +550,35 @@ public class MainActivity extends Activity {
                 case 4:
                     showAbout();
                     return true;
+                case 5:
+                    showKeyStatus();
+                    return true;
             }
             return false;
         });
         menu.show();
+    }
+
+    /** 悬浮球 → 「API Key」：告诉用户当前是哪种认证，以及会话是怎么自愈的。 */
+    private void showKeyStatus() {
+        String state;
+        if (apiKey == null || apiKey.isEmpty()) {
+            state = "未绑定。App 走普通登录页：外网访问要输账号密码 + 短信验证码。\n\n"
+                    + "想让 App 免短信，就在服务端后台「系统 → 移动端」为本账号生成一枚 Key，"
+                    + "粘到「服务器地址 → API Key」里。";
+        } else {
+            state = "已绑定：" + Prefs.maskKey(apiKey) + "\n\n"
+                    + "· 每次启动 App 会自动用它换登录态，全程不需要短信验证码；\n"
+                    + "· 会话（Cookie）过期或被踢下线时，App 也会自动重换，用户无感；\n"
+                    + "· 这枚 Key 只代表「这台设备的访问权」，权限仍按服务端账号的实时权限走。\n\n"
+                    + "Key 泄露或换手机：让管理员在后台吊销，再生成一枚新的。";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("API Key")
+                .setMessage(state)
+                .setPositiveButton("去设置", (d, w) -> openSettings())
+                .setNegativeButton("知道了", null)
+                .show();
     }
 
     // ---------------------------------------------------------------- WebView 配置
@@ -569,6 +608,10 @@ public class MainActivity extends Activity {
 
         WebView.setWebContentsDebuggingEnabled(true); // 测试版保留远程调试（chrome://inspect）
 
+        // UA 尾部打上 App 标记：服务端日志/审计里能一眼分清「App 来的」和「浏览器来的」
+        // （不用于放行任何东西，认证仍只看 Cookie / API Key）
+        s.setUserAgentString(s.getUserAgentString() + " HVAccRM-App/" + appVersion());
+
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -582,12 +625,17 @@ public class MainActivity extends Activity {
                     loadPhase = PHASE_PAGE;
                     showLoading();
                 }
+                // 会话过期/被改密踢下线时，服务端会 303 到 /login?next=…
+                // 绑了 API Key 的 App 不该看到登录页：这里就地重换 Cookie 再跳回原页面。
+                maybeRelogin(url);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 bar.setVisibility(View.GONE);
                 hideLoading();
+                // 真正进到业务页了 → 自动重登的账清零（下次会话过期重新计数）
+                if (url != null && url.indexOf("/login") < 0) reloginTries = 0;
                 // WebView 没拿到焦点时，第一次点击只会用来"取焦"，页面根本收不到 ——
                 // 现场表现就是「点了拍照没反应，要点两下」。这里每次加载完成都主动取焦。
                 view.setFocusable(true);
@@ -763,6 +811,198 @@ public class MainActivity extends Activity {
         return serverUrl + "/s/" + Uri.encode(gateEntry) + "?next=/";
     }
 
+    // ---------------------------------------------------------- API Key → 会话 Cookie
+
+    /**
+     * 启动 / 换服务器之后：绑了 API Key 就先换一枚会话 Cookie 再进首页。
+     *
+     * 为什么不是「每次请求都带 X-API-Key」：App 是 WebView 壳，页面全是服务端渲染，
+     * WebView 没法给所有子资源统一加 header（只能全量代理，重且脆）。所以把 Key 用在
+     * 唯一一个入口上，换回一枚普通会话 Cookie，之后一切照旧 —— 服务端业务代码零改动。
+     */
+    private void startWithSession() {
+        if (apiKey == null || apiKey.isEmpty()) {
+            loadHome();
+            return;
+        }
+        if (!networkUp()) {
+            showOffline("当前无网络连接");
+            return;
+        }
+        loadPhase = PHASE_CONNECT;
+        showLoading();
+        new Thread(() -> {
+            final String err = reloginBlocking();
+            ui.post(() -> {
+                hideLoading();
+                if (err != null) {
+                    toast("API Key 换登录态失败，已退回普通登录页");
+                }
+                loadHome();
+            });
+        }).start();
+    }
+
+    /**
+     * 用 API Key 换一枚会话 Cookie 并写进 WebView 的 Cookie 存储。
+     * 返回 null = 成功；否则返回一句能直接给人看的错误。
+     *
+     * 门牌（安全入口）要单独再过一次：App 的 HttpURLConnection 和 WebView 不共享
+     * Cookie，服务端开了门牌时这个 API 请求也得带着 `crm_gate` 才不被回成 404。
+     * 不把 `/api/mobile` 加进门牌白名单，是为了保住「公网看不到这套系统」的性质。
+     */
+    private String reloginBlocking() {
+        HttpURLConnection conn = null;
+        try {
+            String gateCookie = fetchGateCookieValue();
+            conn = (HttpURLConnection) new URL(serverUrl + "/api/mobile/session").openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(10000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("X-API-Key", apiKey);
+            conn.setRequestProperty("User-Agent", appUa());
+            if (gateCookie != null) conn.setRequestProperty("Cookie", gateCookie);
+            byte[] body = "{}".getBytes("UTF-8");
+            conn.setFixedLengthStreamingMode(body.length);
+            OutputStream os = conn.getOutputStream();
+            os.write(body);
+            os.close();
+
+            int code = conn.getResponseCode();
+            if (code == 200) {
+                String cookie = extractCookie(conn.getHeaderField("Set-Cookie"), "crm_session=");
+                if (cookie == null) return "服务端没下发会话 Cookie（服务端版本可能太旧）";
+                CookieManager cm = CookieManager.getInstance();
+                cm.setAcceptCookie(true);
+                cm.setCookie(serverUrl, cookie);
+                if (gateCookie != null) cm.setCookie(serverUrl, gateCookie);
+                cm.flush();
+                return null;
+            }
+            if (code == 404) {
+                return "服务端回 404：可能是「安全入口」没配对，或这台服务器不支持 API Key 登录。";
+            }
+            String text = snippet(conn.getErrorStream());
+            return "服务端拒绝（HTTP " + code + "）" + (text.isEmpty() ? "" : "\n" + text);
+        } catch (Exception e) {
+            return "连不上服务端：" + e.getClass().getSimpleName();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** 服务端开了安全入口时，先 GET /s/<入口> 换一枚 crm_gate Cookie；不需要则返回 null。 */
+    private String fetchGateCookieValue() {
+        if (gateEntry == null || gateEntry.isEmpty() || Prefs.isPrivateHost(serverUrl)) return null;
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(serverUrl + "/s/" + Uri.encode(gateEntry)).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", appUa());
+            if (c.getResponseCode() == 404) return null;
+            return extractCookie(c.getHeaderField("Set-Cookie"), "crm_gate=");
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 从 Set-Cookie 头里截出 `name=value; Path=…` 这一段（属性交给 CookieManager 解析）。 */
+    private String extractCookie(String header, String name) {
+        if (header == null) return null;
+        int i = header.indexOf(name);
+        if (i < 0) return null;
+        return header.substring(i).trim();
+    }
+
+    private String appUa() {
+        return "HVAccRM-App/" + appVersion();
+    }
+
+    private String snippet(InputStream in) {
+        if (in == null) return "";
+        try {
+            StringBuilder sb = new StringBuilder();
+            byte[] buf = new byte[256];
+            int n;
+            while ((n = in.read(buf)) > 0 && sb.length() < 300) {
+                sb.append(new String(buf, 0, n, "UTF-8"));
+            }
+            in.close();
+            String s = sb.toString().trim();
+            return s.length() > 300 ? s.substring(0, 300) + "…" : s;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * 页面落到 `/login` 时自动补救：有 Key 就重换 Cookie 再跳回 `next`。
+     * 节流 5 秒，避免服务端持续 401 时连环重试；失败只弹一次对话框。
+     */
+    private void maybeRelogin(String url) {
+        if (url == null || apiKey == null || apiKey.isEmpty()) return;
+        final String next = nextFromLoginUrl(url);
+        if (next == null) return;
+        if (reloginTries >= 3) {          // 换到了 Cookie 却还是被踢回登录页 → 别再打转
+            if (!keyWarned) {
+                keyWarned = true;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("自动登录不成功")
+                        .setMessage("API Key 换到了登录态，但服务端仍然把页面导回登录页。\n\n"
+                                + "常见原因：Key 属于另一个账号、账号被禁用，或服务端刚改过会话密钥。\n"
+                                + "请到「服务器地址」重新填一枚 Key，或直接用密码登录。")
+                        .setPositiveButton("去设置", (d, w) -> openSettings())
+                        .setNegativeButton("知道了", null)
+                        .show();
+            }
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastReloginAt < 5000) return;
+        lastReloginAt = now;
+        new Thread(() -> {
+            final String err = reloginBlocking();
+            ui.post(() -> {
+                if (err == null) {
+                    reloginTries++;
+                    if (web != null) web.loadUrl(serverUrl + next);
+                    return;
+                }
+                if (keyWarned) return;
+                keyWarned = true;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("API Key 失效")
+                        .setMessage(err + "\n\n到「服务器地址」里重新填一枚 Key，"
+                                + "或让管理员在后台「系统 → 移动端」重新生成。")
+                        .setPositiveButton("去设置", (d, w) -> openSettings())
+                        .setNegativeButton("用密码登录", null)
+                        .show();
+            });
+        }).start();
+    }
+
+    /** 从 `/login?next=%2Fcustomers` 里取出安全的站内落点；不是登录页返回 null。 */
+    private String nextFromLoginUrl(String url) {
+        try {
+            Uri u = Uri.parse(url);
+            String path = u.getPath() == null ? "" : u.getPath();
+            if (!"/login".equals(path) && !path.startsWith("/login/")) return null;
+            String n = u.getQueryParameter("next");
+            if (TextUtils.isEmpty(n)) return "/";
+            // 与服端 safe_next 同口径：只接受站内绝对路径，挡掉 //evil.com
+            return (n.startsWith("/") && !n.startsWith("//")) ? n : "/";
+        } catch (Exception e) {
+            return "/";
+        }
+    }
+
     private void reloadPage() {
         if (web == null) return;   // 加载层还盖着、WebView 没建好时点了刷新
         String cur = web.getUrl();
@@ -819,10 +1059,14 @@ public class MainActivity extends Activity {
 
     private void showAbout() {
         String ua = web.getSettings().getUserAgentString();
+        String auth = (apiKey == null || apiKey.isEmpty())
+                ? "账号密码（外网访问需短信验证码）"
+                : "API Key " + Prefs.maskKey(apiKey) + "（不需要短信验证码）";
         new AlertDialog.Builder(this)
                 .setTitle("暖通CRM 移动端")
                 .setMessage("版本：" + appVersion() + "（测试版）\n"
-                        + "当前服务器：" + serverUrl + "\n\n"
+                        + "当前服务器：" + serverUrl + "\n"
+                        + "认证方式：" + auth + "\n\n"
                         + "承载内核：" + System.getProperty("http.agent") + "\n\n"
                         + "提示：长按/轻点左侧悬浮球可刷新页面或切换服务器。")
                 .setPositiveButton("知道了", null)
@@ -939,7 +1183,9 @@ public class MainActivity extends Activity {
             if (saved != null) {
                 serverUrl = saved;
                 gateEntry = Prefs.getGateOrNull(this);
-                loadHome();
+                apiKey = Prefs.getApiKeyOrNull(this);
+                keyWarned = false;      // 重新填过 Key，之前的失效提示作废
+                startWithSession();
             }
             return;
         }
