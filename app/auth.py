@@ -15,11 +15,12 @@ from .audit import log_action
 from .config import get_settings
 from .csrf import csrf_protect
 from .db import get_db
-from .models import User, now_iso
+from .models import MobileKey, User, now_iso
 from . import net
 from .security import (
     generate_totp_secret,
     hash_password,
+    make_device_token,
     make_session,
     password_problem,
     totp_now,
@@ -102,13 +103,18 @@ def load_user(request: Request, db: Session) -> User | None:
     data = loads(request.cookies.get(get_settings().session_cookie))
     if not data:
         return None
+    # v1.19.1 起：API Key 换来的会话（am=key）一律视为无效。
+    # 原因见 mobile.py 顶部说明——「拿 Key 直接进系统」等于给设备凭证开了一道登录旁路，
+    # 而设备凭证本来只该省短信、不该省密码。旧会话直接判废，强制走一次账号密码登录。
+    if str(data.get("am") or "pwd") == "key":
+        return None
     user = db.get(User, int(data.get("uid", 0)))
     if not user or not user.is_active:
         return None
     if int(data.get("sv", 0)) != int(user.session_version or 1):
         return None  # 权限/状态变更后强制重新登录
     request.state.session_data = data
-    # 会话来源（pwd / key）。手机 App 用 API Key 换来的会话不再触发短信验证。
+    # 会话来源恒为 pwd —— 手机设备凭证只免短信，不改变「这是一次密码登录」的事实。
     request.state.auth_method = str(data.get("am") or "pwd")
     return user
 
@@ -145,17 +151,77 @@ def clear_session_cookie(response) -> None:
     response.delete_cookie(get_settings().session_cookie, path="/")
 
 
-def _sms_required(request: Request, db: Session) -> bool:
-    """短信验证是否适用本次请求：总开关开启 + 请求判定为外网。
+def set_device_cookie(response, user: User, key_id: int) -> None:
+    """下发「设备凭证」Cookie。
 
-    例外：会话本身就是用**手机端 API Key** 换来的（`am=key`）时一律不再要短信——
-    Key 已经是「设备级凭证」，它证明的东西不比一条短信少，再叠加就是纯粹的摩擦。
+    注意它不是登录态：中间件、`load_user` 都不认它，带它访问任何页面照样被踢到 /login。
+    它唯一的消费者是 `_sms_required` ——「这台手机出示过有效 API Key，别再发短信了」。
+    """
+    s = get_settings()
+    days = max(int(s.device_max_age) // 86400, 1)
+    response.set_cookie(
+        s.device_cookie,
+        make_device_token(user.id, key_id, days=days),
+        max_age=s.device_max_age,
+        httponly=True,
+        samesite="lax",
+        secure=cookie_secure(),
+        path="/",
+    )
+
+
+def clear_device_cookie(response) -> None:
+    response.delete_cookie(get_settings().device_cookie, path="/")
+
+
+def device_user(request: Request, db: Session) -> User | None:
+    """读设备凭证，并**回查数据库**确认那枚 Key 仍然有效。
+
+    每次都查库是刻意的：吊销 Key 必须立刻生效，不能等 Cookie 自己过期。
+    返回的 User 只用于「这次登录要不要发短信」这一个判断，
+    任何鉴权路径都不许拿它当已登录证据。
+    """
+    from .security import loads
+
+    data = loads(request.cookies.get(get_settings().device_cookie))
+    if not data or int(data.get("dev") or 0) != 1:
+        return None
+    user = db.get(User, int(data.get("uid", 0)))
+    if not user or not user.is_active:
+        return None
+    row = db.get(MobileKey, int(data.get("kid", 0)))
+    if row is None or row.revoked_at:
+        return None
+    if int(row.user_id or 0) != int(user.id):
+        return None
+    expires = str(row.expires_at or "").strip()
+    if expires and expires < now_iso():
+        return None
+    return user
+
+
+def device_ok(request: Request, db: Session, user: User | None = None) -> bool:
+    """设备凭证是否可用于免短信（传 user 时还要求 uid 一致）。"""
+    dev = device_user(request, db)
+    if dev is None:
+        return False
+    if user is not None and int(dev.id) != int(user.id):
+        return False
+    return True
+
+
+def _sms_required(request: Request, db: Session, user: User | None = None) -> bool:
+    """短信验证是否适用本次请求：总开关开启 + 判定为外网 + 本机不是可信设备。
+
+    设备凭证（手机 App 出示有效 API Key 后拿到的 Cookie）在这里**只做一件事**：
+    把这条短信免掉。它不参与密码校验，也不会让任何请求跳过登录页——
+    密码永远要输，Key 只是「这台手机我认」，不是「这个人已登录」。
     判定逻辑见 app/net.py（IP 优先 / Host 兜底 / fail-safe）。
     """
-    if str(getattr(request.state, "auth_method", "") or "") == "key":
-        return False
     cfg = settings_svc.get_sms_config(db)
-    return cfg["enabled"] and net.is_external(request, cfg["external_domains"])
+    if not (cfg["enabled"] and net.is_external(request, cfg["external_domains"])):
+        return False
+    return not device_ok(request, db, user)
 
 
 @router.get("/login")
@@ -163,6 +229,8 @@ def login_page(request: Request, next: str = "/", db: Session = Depends(get_db))
     if getattr(request.state, "user", None):
         # 已登录再访问 /login：落点同样必须净化，否则 //evil.com 这类会变成开放重定向
         return RedirectResponse(safe_next(next, "/"), status_code=303)
+    # 设备凭证只影响「要不要短信」的提示，登录表单本身永远在
+    request.state.device_ok = device_ok(request, db)
     return render(request, "login.html", next=next, need_sms=_sms_required(request, db))
 
 
@@ -179,6 +247,7 @@ def login_submit(
 ):
     username = username.strip()
     ip = get_client_ip(request)
+    request.state.device_ok = device_ok(request, db)
     if not verify_csrf(request.cookies.get(csrf_cookie_name()), csrf_token):
         return render(
             request,
@@ -231,7 +300,10 @@ def login_submit(
             )
 
     # ---- 外网短信验证（内网路径不进入此分支，体验与现状完全一致）----
-    if _sms_required(request, db):
+    # 走到这一步的前提已经是「账号密码（+启用时的 TOTP）全部通过」。
+    # 手机 App 出示过有效 API Key 时这里直接放行——设备可信，就不重复发短信；
+    # 但跳过短信 ≠ 跳过登录，密码那一关在上面，谁也绕不过。
+    if _sms_required(request, db, user):
         if user.totp_enabled:
             pass  # D3 决策：TOTP 已作为第二因素通过，替代短信（省短信费）
         elif not (user.mobile or "").strip():
@@ -271,6 +343,10 @@ def login_submit(
                     need_sms=True,
                 )
             log_action(db, user, "sms_login", "users", user.id, ip=ip, commit=True)
+    elif device_ok(request, db, user):
+        # 密码已过 + 本机持有有效设备凭证 → 免短信。
+        # 单独记一笔 login_device，事后能分清「短信登录」和「设备免短信登录」。
+        log_action(db, user, "login_device", "users", user.id, ip=ip, commit=True)
 
     _clear_failures(ip, username)
     user.last_login_at = now_iso()
@@ -303,11 +379,18 @@ def login_sms_send(
     """
     username = username.strip()
     ip = get_client_ip(request)
+    trusted_device = device_ok(request, db)
+    request.state.device_ok = trusted_device
     if not _sms_required(request, db):
-        log.warning("发码被拒（判定为内网，无需短信） user=%s ip=%s", username, ip)
+        if trusted_device:
+            log.info("发码被拒（本机设备凭证有效，免短信） user=%s ip=%s", username, ip)
+            msg = "本设备已通过 API Key 识别，无需短信验证码，填好账号密码直接登录"
+        else:
+            log.warning("发码被拒（判定为内网，无需短信） user=%s ip=%s", username, ip)
+            msg = "当前为内网访问，无需短信验证码"
         return render(
             request, "login.html", next=next, username=username,
-            error="当前为内网访问，无需短信验证码",
+            error=msg,
         )
     if not verify_csrf(request.cookies.get(csrf_cookie_name()), csrf_token):
         log.warning(

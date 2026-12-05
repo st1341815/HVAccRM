@@ -43,8 +43,10 @@ function copyKey() {
 <section class="card">
   <h2 style="margin-top:0">签发新 Key</h2>
   <p class="muted small">
-    手机 App 用它换会话 Cookie，<b>不再需要短信验证码</b>（短信仍保留给浏览器 + 外网这条路径）。
-    Key 的权限就是所选用户的权限，改角色/数据范围立刻生效；要收回就吊销。
+    手机 App 用它<b>识别可信设备</b>：绑定之后，这台手机在外网登录<b>不用短信验证码</b>
+    （短信仍保留给浏览器 + 外网这条路径）。
+    <b>Key 不等于登录</b>——App 里绑定完仍然要在登录页输账号密码，只是这一次不再收短信。
+    权限就是所选用户的权限，改角色/数据范围立刻生效；要收回就吊销，吊销后该设备立即失去免短信资格。
   </p>
   <form method="post" action="/admin/mobile/new" class="filterbar">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

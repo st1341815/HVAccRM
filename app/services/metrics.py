@@ -257,7 +257,7 @@ def _kpi_profit(db: Session, user: User) -> dict:
         (r.amount or 0.0) for rs in costs_by_contract(db, cids).values()
         for r in rs if (r.spent_at or "").startswith(year)
     )
-    return {"value": round(sales - cost, 2), "label": f"{year} 年利润"}
+    return {"value": round(sales - cost, 2), "label": f"{year} 年利润", "note": "仅已结算合同"}
 
 
 @metric("kpi.outstanding", "未收总额", "财务", ("kpi",), ("payment:view",), money=True)

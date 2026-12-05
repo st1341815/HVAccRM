@@ -1,10 +1,13 @@
-"""移动端 API Key：签发 / 校验 / 吊销 / 换会话 Cookie / 短信豁免。
+"""移动端 API Key：签发 / 校验 / 吊销 / 换设备凭证 / 免短信（不跳过密码）。
 
-背景（13叔的需求）：手机 App 也用 API Key 认证通信，**有 Key 就不需要短信验证**，
-且这条规则仅限于手机端 App —— 浏览器外网登录仍走「密码 + 短信」不变。
+背景（13叔的需求）：手机 App 用 API Key 认证，**有 Key 就不需要短信验证码**；
+但「设备可信」不等于「已经登录」——v1.19.0 把 Key 直接换成会话 Cookie，
+结果输个 Key 就能进系统，等于绕过账号密码。v1.19.1 起改成：
 
-设计落点：Key 只用来换一枚普通会话 Cookie（WebView 无法给所有子资源加 header），
-会话里带 `am=key` 标记，`_sms_required` 看到这个标记就直接返回 False。
+    Key  →  `crm_device` Cookie（设备凭证）→ 只免短信，账号密码照输
+
+本文件的断言就是这三件事的边界：设备凭证不下发会话、不通过鉴权、能免短信；
+而升级前遗留的 `am=key` 会话一律判废。
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ from app import auth, gate
 from app.db import get_db
 from app.main import app
 from app.models import MobileKey, User
-from app.security import hash_password
+from app.security import hash_password, make_device_token
 from app.services import mobile_key as mk_svc
 from app.services import settings as settings_svc
 
@@ -91,8 +94,11 @@ def web_user(webdb):
     return u
 
 
-def _request(auth_method: str | None = None, host="crm.example.com", ip="1.2.3.4") -> Request:
+def _request(auth_method: str | None = None, host="crm.example.com", ip="1.2.3.4",
+             device: str = "") -> Request:
     headers = [(b"host", host.encode())]
+    if device:
+        headers.append((b"cookie", f"crm_device={device}".encode()))
     req = Request(
         {
             "type": "http", "method": "POST", "path": "/login", "raw_path": b"/login",
@@ -159,19 +165,25 @@ def test_status_labels(db, key_user):
 
 
 # ------------------------------------------------------------------ 路由
-def test_session_endpoint_issues_cookie(client, webdb, web_user):
+def test_session_endpoint_issues_device_cookie_only(client, webdb, web_user):
+    """绑 Key 只发设备凭证，**绝不发会话 Cookie** —— v1.19.1 的核心边界。"""
     plain, _ = mk_svc.create(webdb, web_user)
     webdb.commit()
     resp = client.post("/api/mobile/session", headers={"X-API-Key": plain})
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["ok"] and data["auth"] == "api_key"
+    assert data["device"] is True and data["need_login"] is True
+    assert data["login_url"] == "/login"
     assert data["user"]["username"] == "phoneuser"
-    assert "crm_session" in resp.cookies
+    assert "crm_device" in resp.cookies
+    assert "crm_session" not in resp.cookies
 
+    # 拿着设备凭证问「我是谁」：依然未登录（设备被认可 ≠ 人已登录）
     who = client.get("/api/mobile/session")
-    assert who.status_code == 200
-    assert who.json()["auth"] == "key"  # 会话确实被标记成 Key 来源
+    assert who.status_code == 401
+    assert who.json()["device"] is True
+    assert who.json()["relogin"] == "/login"
 
 
 def test_session_endpoint_accepts_body_key(client, webdb, web_user):
@@ -179,6 +191,8 @@ def test_session_endpoint_accepts_body_key(client, webdb, web_user):
     webdb.commit()
     resp = client.post("/api/mobile/session", json={"key": plain})
     assert resp.status_code == 200, resp.text
+    assert "crm_device" in resp.cookies
+    assert "crm_session" not in resp.cookies
 
 
 def test_session_endpoint_rejects_bad_key(client):
@@ -186,6 +200,7 @@ def test_session_endpoint_rejects_bad_key(client):
     assert resp.status_code == 401
     assert resp.json()["error"] == "invalid"
     assert "crm_session" not in resp.cookies
+    assert "crm_device" not in resp.cookies
 
 
 def test_session_endpoint_rate_limited(client):
@@ -203,34 +218,94 @@ def test_session_endpoint_rate_limited(client):
 def test_whoami_without_cookie(client):
     resp = client.get("/api/mobile/session")
     assert resp.status_code == 401
-    assert resp.json()["relogin"] == "/api/mobile/session"
+    assert resp.json()["relogin"] == "/login"
+    assert resp.json()["device"] is False
 
 
 def test_ping_needs_no_credentials(client):
     resp = client.get("/api/mobile/ping")
     assert resp.status_code == 200
-    assert "api_key" in resp.json()["auth"]
+    body = resp.json()
+    assert "api_key" in body["auth"]
+    # App 靠这两个字段判断「服务端是不是已经把 Key 降级成设备凭证」
+    assert body["need_password"] is True and body["device_auth"] is True
 
 
-def test_logout_clears_cookie(client, webdb, web_user):
+def test_logout_clears_device_cookie(client, webdb, web_user):
     plain, _ = mk_svc.create(webdb, web_user)
     webdb.commit()
     assert client.post("/api/mobile/session", headers={"X-API-Key": plain}).status_code == 200
-    resp = client.post("/api/mobile/logout")
-    assert resp.status_code == 200
-    assert client.get("/api/mobile/session").status_code == 401
+    assert client.get("/api/mobile/session").json()["device"] is True
+    assert client.post("/api/mobile/logout").status_code == 200
+    after = client.get("/api/mobile/session")
+    assert after.status_code == 401
+    assert after.json()["device"] is False
 
 
-# ------------------------------------------------------------------ 短信豁免
-def test_sms_required_skipped_for_key_session(db, key_user):
+def test_legacy_key_session_is_dead(client, webdb, web_user):
+    """升级前用 Key 换来的会话（am=key）必须立即失效，不能再免密进入系统。"""
+    from app.security import make_session
+
+    webdb.commit()
+    token = make_session(web_user.id, int(web_user.session_version or 1), method="key")
+    client.cookies.set("crm_session", token)
+    resp = client.get("/api/mobile/session")
+    assert resp.status_code == 401
+
+
+# ------------------------------------------------------------ 免短信（但免不了密码）
+def _enable_sms(db):
     settings_svc.set_(db, "sms.enabled", "1")
     settings_svc.set_(db, "sms.provider", "console")
     settings_svc.set_(db, "sms.external_domains", ",".join(EXT))
     db.flush()
 
-    # 同一条外网请求：密码会话要短信，Key 会话不要
+
+def test_sms_required_without_device(db, key_user):
+    _enable_sms(db)
     assert auth._sms_required(_request("pwd"), db) is True
-    assert auth._sms_required(_request("key"), db) is False
+
+
+def test_sms_skipped_for_trusted_device(db, key_user):
+    """设备凭证有效 → 外网登录不发短信。密码那一关在调用本函数之前，不受影响。"""
+    _enable_sms(db)
+    _plain, row = mk_svc.create(db, key_user)
+    db.flush()
+    token = make_device_token(key_user.id, row.id)
+    assert auth._sms_required(_request("pwd", device=token), db, key_user) is False
+
+
+def test_device_of_another_user_does_not_help(db, key_user):
+    """A 的设备凭证不能替 B 免短信——免短信资格是「用户 + 设备」双绑定。"""
+    _enable_sms(db)
+    other = User(
+        username="other", full_name="另一个人", password_hash=hash_password("Passw0rd123"),
+        role="sales", data_scope="self", is_active=1,
+    )
+    db.add(other)
+    db.flush()
+    _plain, row = mk_svc.create(db, key_user)
+    db.flush()
+    token = make_device_token(key_user.id, row.id)
+    assert auth._sms_required(_request("pwd", device=token), db, other) is True
+
+
+def test_revoked_key_kills_device_cookie(db, key_user):
+    """吊销 Key 后设备凭证立刻失效：免短信资格不能比 Key 活得久。"""
+    _enable_sms(db)
+    _plain, row = mk_svc.create(db, key_user)
+    db.flush()
+    token = make_device_token(key_user.id, row.id)
+    assert auth.device_ok(_request("pwd", device=token), db, key_user) is True
+    mk_svc.revoke(db, row, actor_id=key_user.id)
+    db.flush()
+    assert auth.device_ok(_request("pwd", device=token), db, key_user) is False
+
+
+def test_forged_device_cookie_rejected(db, key_user):
+    """乱签的设备凭证一律不认（没有 APP_SECRET_KEY 就伪造不出来）。"""
+    _enable_sms(db)
+    assert auth.device_ok(_request("pwd", device="dev.1.999.deadbeef"), db, key_user) is False
 
 
 def test_make_session_roundtrip_carries_method():

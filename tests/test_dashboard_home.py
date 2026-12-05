@@ -98,7 +98,15 @@ def test_year_profit_counts_settled_only(db, admin, monkeypatch):
 
 
 def test_dashboard_template_marks_profit_scope(db, admin):
-    """模板上必须标明利润口径，否则用户会以为 profit = sales − cost。"""
+    """利润口径必须露给用户看，否则用户会以为 profit = sales − cost。
+
+    v1.16.0 看板 2.0 之后 KPI 是动态渲染的：口径文案不再写死在模板里，
+    而是由 metrics 层通过 `note` 字段下发，模板只负责显示（`.kpi-note`）。
+    所以两头都要断言——模板得能显示，指标得真的给。
+    """
     src = TEMPLATE.read_text(encoding="utf-8")
-    assert "仅已结算" in src
     assert "kpi-note" in src
+    from app.services.metrics import _kpi_profit
+
+    note = (_kpi_profit(db, admin) or {}).get("note") or ""
+    assert "已结算" in note, f"年利润必须标明口径，当前 note={note!r}"

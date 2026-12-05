@@ -4,6 +4,9 @@
 <div class="login-card">
   <h1>🌡️ HVAccRM</h1>
   <p class="muted">暖通空调客户管理系统 · 内网自用 · 请使用管理员分配的账号登录</p>
+  {% if request.state.device_ok %}
+  <p class="muted small device-hint">✅ 本机已通过 API Key 识别为可信设备，本次登录无需短信验证码（账号密码仍需填写）。</p>
+  {% endif %}
   <form method="post" action="/login" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="next" value="{{ next or '/' }}">

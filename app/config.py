@@ -42,6 +42,11 @@ class Settings(BaseSettings):
 
     session_cookie: str = "crm_session"
     session_max_age: int = 12 * 3600
+    # 手机端「设备凭证」Cookie：用 API Key 换来的**不是登录态**，只是「这台手机可信」的标记。
+    # 它的唯一作用是免除外网登录的短信验证码；账号密码仍然必须输入。
+    # 默认 30 天，比会话 Cookie（12 小时）长得多——设备可信是长期属性，登录不是。
+    device_cookie: str = "crm_device"
+    device_max_age: int = 30 * 24 * 3600
 
     # Cookie 的 Secure 标志：auto（请求判定为 https 才加）/ 1（强制加）/ 0（强制不加）
     # 反代终止 TLS 时靠 X-Forwarded-Proto 判定；判定不出来就用 auto 的保守行为（不加）。

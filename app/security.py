@@ -136,6 +136,24 @@ def make_session(
     )
 
 
+def make_device_token(user_id: int, key_id: int, days: int = 30) -> str:
+    """签发「设备凭证」载荷（`crm_device` Cookie 里的内容）。
+
+    这不是登录态，只是一句可验证的声明：「这台手机出示过用户 #uid 的一枚有效 API Key」。
+    因此它**不能**被中间件当成已登录，也不能被用来渲染任何页面——它唯一的作用是
+    在外网登录时替用户免掉短信验证码。载荷带 `dev=1` 与独立的 Cookie 名，
+    就是为了让「会话」和「设备」在代码里一眼可辨，不会再被混用。
+    """
+    return dumps(
+        {
+            "dev": 1,
+            "uid": int(user_id),
+            "kid": int(key_id),
+            "exp": time.time() + max(int(days), 1) * 86400,
+        }
+    )
+
+
 def make_flash(level: str, message: str) -> str:
     return dumps({"lvl": level, "msg": message, "exp": time.time() + 60})
 

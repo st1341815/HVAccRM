@@ -80,14 +80,8 @@ public class MainActivity extends Activity {
     private String serverUrl;
     /** 安全入口字符串（服务端「系统 → 安全入口」），空 = 服务端没开门牌。 */
     private String gateEntry;
-    /** 手机端 API Key（服务端「系统 → 移动端」生成）。有它就永不需要短信验证码。 */
+    /** 手机端 API Key（服务端「系统 → 移动端」生成）。有它，这台手机登录时免短信验证码。 */
     private String apiKey;
-    /** 上一次自动重换会话的时间戳（节流：服务端连续 401 时不要连环打）。 */
-    private long lastReloginAt = 0;
-    /** 「Key 失效」弹窗只弹一次，别每次页面加载都来一遍。 */
-    private boolean keyWarned = false;
-    /** 连续自动重登次数：用来兜住「Key 换到了 Cookie 但服务端不认」这种死循环。 */
-    private int reloginTries = 0;
     private long lastBackPressedAt = 0;
 
     /** 系统栏 inset（px）：Android 15 强制 edge-to-edge，内容必须自己让位。 */
@@ -559,7 +553,7 @@ public class MainActivity extends Activity {
         menu.show();
     }
 
-    /** 悬浮球 → 「API Key」：告诉用户当前是哪种认证，以及会话是怎么自愈的。 */
+    /** 悬浮球 → 「API Key」：告诉用户当前是哪种认证，以及设备凭证到底免掉了什么。 */
     private void showKeyStatus() {
         String state;
         if (apiKey == null || apiKey.isEmpty()) {
@@ -568,9 +562,10 @@ public class MainActivity extends Activity {
                     + "粘到「服务器地址 → API Key」里。";
         } else {
             state = "已绑定：" + Prefs.maskKey(apiKey) + "\n\n"
-                    + "· 每次启动 App 会自动用它换登录态，全程不需要短信验证码；\n"
-                    + "· 会话（Cookie）过期或被踢下线时，App 也会自动重换，用户无感；\n"
-                    + "· 这枚 Key 只代表「这台设备的访问权」，权限仍按服务端账号的实时权限走。\n\n"
+                    + "· 每次启动 App 会用它把本机登记成「可信设备」；\n"
+                    + "· 登录页仍要输账号密码，只是这台手机**不再收短信验证码**；\n"
+                    + "· 会话（Cookie）过期后重新登录，同样免短信；\n"
+                    + "· 权限仍按服务端账号的实时权限走，吊销这枚 Key 后免短信资格立刻失效。\n\n"
                     + "Key 泄露或换手机：让管理员在后台吊销，再生成一枚新的。";
         }
         new AlertDialog.Builder(this)
@@ -626,16 +621,14 @@ public class MainActivity extends Activity {
                     showLoading();
                 }
                 // 会话过期/被改密踢下线时，服务端会 303 到 /login?next=…
-                // 绑了 API Key 的 App 不该看到登录页：这里就地重换 Cookie 再跳回原页面。
-                maybeRelogin(url);
+                // 这里**不再做任何自动登录**：登录必须由用户输账号密码（v1.19.1）。
+                // 绑定过 Key 的设备，登录页会自动省掉短信验证码那一格。
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 bar.setVisibility(View.GONE);
                 hideLoading();
-                // 真正进到业务页了 → 自动重登的账清零（下次会话过期重新计数）
-                if (url != null && url.indexOf("/login") < 0) reloginTries = 0;
                 // WebView 没拿到焦点时，第一次点击只会用来"取焦"，页面根本收不到 ——
                 // 现场表现就是「点了拍照没反应，要点两下」。这里每次加载完成都主动取焦。
                 view.setFocusable(true);
@@ -811,14 +804,14 @@ public class MainActivity extends Activity {
         return serverUrl + "/s/" + Uri.encode(gateEntry) + "?next=/";
     }
 
-    // ---------------------------------------------------------- API Key → 会话 Cookie
+    // ---------------------------------------------------------- API Key → 设备凭证
 
     /**
-     * 启动 / 换服务器之后：绑了 API Key 就先换一枚会话 Cookie 再进首页。
+     * 启动 / 换服务器之后：绑了 API Key 就先把它换成「设备凭证」，再进首页。
      *
-     * 为什么不是「每次请求都带 X-API-Key」：App 是 WebView 壳，页面全是服务端渲染，
-     * WebView 没法给所有子资源统一加 header（只能全量代理，重且脆）。所以把 Key 用在
-     * 唯一一个入口上，换回一枚普通会话 Cookie，之后一切照旧 —— 服务端业务代码零改动。
+     * 这**不是登录**：设备凭证只让这台手机在外网登录时免掉短信验证码，
+     * 账号密码仍然要输（没有会话时首页会 303 到 /login，用户在 WebView 里正常登录）。
+     * 为什么不能拿 Key 直接换会话：那等于用一枚设备凭证跳过密码，是登录旁路。
      */
     private void startWithSession() {
         if (apiKey == null || apiKey.isEmpty()) {
@@ -832,11 +825,11 @@ public class MainActivity extends Activity {
         loadPhase = PHASE_CONNECT;
         showLoading();
         new Thread(() -> {
-            final String err = reloginBlocking();
+            final String err = bindDeviceBlocking();
             ui.post(() -> {
                 hideLoading();
                 if (err != null) {
-                    toast("API Key 换登录态失败，已退回普通登录页");
+                    toast("设备绑定失败，本次按普通流程登录（外网需短信）");
                 }
                 loadHome();
             });
@@ -844,14 +837,17 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 用 API Key 换一枚会话 Cookie 并写进 WebView 的 Cookie 存储。
+     * 用 API Key 换一枚「设备凭证」Cookie（`crm_device`）并写进 WebView 的 Cookie 存储。
      * 返回 null = 成功；否则返回一句能直接给人看的错误。
+     *
+     * 这枚 Cookie 只能让服务端在登录时跳过短信验证码，**不是登录态**：
+     * 拿它访问任何页面照样会被 303 到 /login。所以这个方法跑完仍然要去登录页。
      *
      * 门牌（安全入口）要单独再过一次：App 的 HttpURLConnection 和 WebView 不共享
      * Cookie，服务端开了门牌时这个 API 请求也得带着 `crm_gate` 才不被回成 404。
      * 不把 `/api/mobile` 加进门牌白名单，是为了保住「公网看不到这套系统」的性质。
      */
-    private String reloginBlocking() {
+    private String bindDeviceBlocking() {
         HttpURLConnection conn = null;
         try {
             String gateCookie = fetchGateCookieValue();
@@ -873,8 +869,10 @@ public class MainActivity extends Activity {
 
             int code = conn.getResponseCode();
             if (code == 200) {
-                String cookie = extractCookie(conn.getHeaderField("Set-Cookie"), "crm_session=");
-                if (cookie == null) return "服务端没下发会话 Cookie（服务端版本可能太旧）";
+                String cookie = extractCookie(conn.getHeaderField("Set-Cookie"), "crm_device=");
+                if (cookie == null) {
+                    return "服务端没下发设备凭证（服务端版本可能太旧，需要 v1.19.1 及以上）";
+                }
                 CookieManager cm = CookieManager.getInstance();
                 cm.setAcceptCookie(true);
                 cm.setCookie(serverUrl, cookie);
@@ -883,7 +881,7 @@ public class MainActivity extends Activity {
                 return null;
             }
             if (code == 404) {
-                return "服务端回 404：可能是「安全入口」没配对，或这台服务器不支持 API Key 登录。";
+                return "服务端回 404：可能是「安全入口」没配对，或这台服务器不支持 API Key 绑定。";
             }
             String text = snippet(conn.getErrorStream());
             return "服务端拒绝（HTTP " + code + "）" + (text.isEmpty() ? "" : "\n" + text);
@@ -942,51 +940,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    /**
-     * 页面落到 `/login` 时自动补救：有 Key 就重换 Cookie 再跳回 `next`。
-     * 节流 5 秒，避免服务端持续 401 时连环重试；失败只弹一次对话框。
-     */
-    private void maybeRelogin(String url) {
-        if (url == null || apiKey == null || apiKey.isEmpty()) return;
-        final String next = nextFromLoginUrl(url);
-        if (next == null) return;
-        if (reloginTries >= 3) {          // 换到了 Cookie 却还是被踢回登录页 → 别再打转
-            if (!keyWarned) {
-                keyWarned = true;
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("自动登录不成功")
-                        .setMessage("API Key 换到了登录态，但服务端仍然把页面导回登录页。\n\n"
-                                + "常见原因：Key 属于另一个账号、账号被禁用，或服务端刚改过会话密钥。\n"
-                                + "请到「服务器地址」重新填一枚 Key，或直接用密码登录。")
-                        .setPositiveButton("去设置", (d, w) -> openSettings())
-                        .setNegativeButton("知道了", null)
-                        .show();
-            }
-            return;
-        }
-        long now = System.currentTimeMillis();
-        if (now - lastReloginAt < 5000) return;
-        lastReloginAt = now;
-        new Thread(() -> {
-            final String err = reloginBlocking();
-            ui.post(() -> {
-                if (err == null) {
-                    reloginTries++;
-                    if (web != null) web.loadUrl(serverUrl + next);
-                    return;
-                }
-                if (keyWarned) return;
-                keyWarned = true;
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("API Key 失效")
-                        .setMessage(err + "\n\n到「服务器地址」里重新填一枚 Key，"
-                                + "或让管理员在后台「系统 → 移动端」重新生成。")
-                        .setPositiveButton("去设置", (d, w) -> openSettings())
-                        .setNegativeButton("用密码登录", null)
-                        .show();
-            });
-        }).start();
-    }
+    // 说明：v1.19.1 删掉了原来的 maybeRelogin()（落到 /login 时自动拿 Key 换 Cookie 再跳回）。
+    // 那是「输个 Key 就进系统」的另一半：把设备凭证当成了登录凭证。
+    // 现在设备凭证只负责免短信，登录一律由用户在登录页输账号密码。
+
 
     /** 从 `/login?next=%2Fcustomers` 里取出安全的站内落点；不是登录页返回 null。 */
     private String nextFromLoginUrl(String url) {
@@ -1061,7 +1018,7 @@ public class MainActivity extends Activity {
         String ua = web.getSettings().getUserAgentString();
         String auth = (apiKey == null || apiKey.isEmpty())
                 ? "账号密码（外网访问需短信验证码）"
-                : "API Key " + Prefs.maskKey(apiKey) + "（不需要短信验证码）";
+                : "账号密码 + 可信设备 " + Prefs.maskKey(apiKey) + "（免短信验证码）";
         new AlertDialog.Builder(this)
                 .setTitle("暖通CRM 移动端")
                 .setMessage("版本：" + appVersion() + "（测试版）\n"
@@ -1184,7 +1141,6 @@ public class MainActivity extends Activity {
                 serverUrl = saved;
                 gateEntry = Prefs.getGateOrNull(this);
                 apiKey = Prefs.getApiKeyOrNull(this);
-                keyWarned = false;      // 重新填过 Key，之前的失效提示作废
                 startWithSession();
             }
             return;

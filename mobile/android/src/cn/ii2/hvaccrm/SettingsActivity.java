@@ -138,7 +138,7 @@ public class SettingsActivity extends Activity {
         gateTip.setLineSpacing(dp(2), 1f);
         box.addView(gateTip, lp(-1, -2, 0, 0, 0, dp(14)));
 
-        // ---- API Key：App 的认证方式（替代账号密码 + 短信验证码）----
+        // ---- API Key：把本机登记为可信设备（免短信，但不免账号密码）----
         TextView keyLabel = new TextView(this);
         keyLabel.setText("API Key（手机端专用）");
         keyLabel.setTextSize(14);
@@ -158,8 +158,9 @@ public class SettingsActivity extends Activity {
 
         TextView keyTip = new TextView(this);
         keyTip.setText("在服务端后台「系统 → 移动端」为你的账号生成一枚 Key，粘到这里。\n"
-                + "· 填了 Key：App 每次启动自动换登录态，**不会再要短信验证码**；\n"
-                + "· 留空：走普通登录页（外网访问仍需密码 + 短信验证码）；\n"
+                + "· 填了 Key：这台手机被登记为可信设备，登录时**不再需要短信验证码**；\n"
+                + "· 但账号密码仍然要输 —— Key 只替你省一条短信，不替你登录；\n"
+                + "· 留空：走普通登录页（外网访问需密码 + 短信验证码）；\n"
                 + "· Key 丢了或泄露：让管理员在后台吊销，重新生成一枚即可。");
         keyTip.setTextSize(12);
         keyTip.setTextColor(MUTED);
@@ -237,7 +238,7 @@ public class SettingsActivity extends Activity {
         }
         Prefs.setServer(this, url);
         Prefs.setGate(this, gate);
-        // 空 → 清除（回到普通登录页）；非空 → App 启动时用它换登录态
+        // 空 → 清除（回到普通登录页）；非空 → App 启动时用它把本机登记为可信设备
         Prefs.setApiKey(this, keyInput.getText().toString());
         String k = Prefs.getApiKeyOrNull(this);
         Toast.makeText(this, k == null ? "已保存（未绑定 API Key）" : "已保存，API Key " + Prefs.maskKey(k),
@@ -265,7 +266,7 @@ public class SettingsActivity extends Activity {
         keyBtn.setEnabled(false);
         keyBtn.setText("验证中…");
         hint.setTextColor(MUTED);
-        hint.setText("正在用这枚 Key 换登录态…");
+        hint.setText("正在把这台手机登记为可信设备…");
 
         new Thread(() -> {
             final String[] msg = new String[2];
@@ -295,7 +296,8 @@ public class SettingsActivity extends Activity {
                     text = readSnippet(conn.getErrorStream(), 400);
                 }
                 if (code == 200) {
-                    msg[0] = "✓ Key 有效，服务端已认可\n" + text + "\n（之后 App 不会再要短信验证码）";
+                    msg[0] = "✓ Key 有效，这台手机已登记为可信设备\n"
+                            + "以后登录只输账号密码，不再收短信验证码。\n\n服务端返回：" + text;
                     msg[1] = "ok";
                 } else if (code == 404) {
                     msg[0] = "✗ 服务端回 404\n"
